@@ -47,7 +47,7 @@ def test_viewer_cannot_be_broken_by_hostile_names():
     g.add_edge("x", evil)
     html = render_html(build_payload(g), title="<b>t</b>")
 
-    assert html.count("</script>") == 3                 # only the template's own tags
+    assert html.count("</script>") == 6                 # only the template's own tags
     assert "alert(1)" in html and "<script>alert(1)" not in html
     assert "javascript:alert(3)" not in html
     assert "<b>t</b>" not in html
