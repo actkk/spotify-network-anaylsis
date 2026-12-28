@@ -70,7 +70,7 @@ spotify-graph export-graph         # data/graph.graphml for Gephi or Cytoscape
 The graph view is a single HTML file. It has two screens:
 
 - **Selected people** (the start screen). Search for someone and click them: only they and the people around them are drawn. "+ Add a person" puts up to four people in the same picture, with the routes between them in green. Clicking a friend group draws just that group.
-- **Whole network.** The best-connected part of everybody at once (slower with a large network).
+- **Whole network.** Everybody at once, drawn by the graphics card (WebGL, via sigma.js): dots coloured by friend group, names appearing as you zoom in. Tens of thousands of people are fine. The arrangement runs for up to 45 seconds and then stops; "Rearrange" runs it again. Without WebGL the page falls back to drawing the best-connected people only.
  Circle size shows how many people in the network follow someone, colour shows the group they belong to, and a thick two-way line is a mutual follow. Click a person to see their counts and who they follow. With a large network only the best-connected people are drawn at first (the "Draw" menu changes how many); anyone you search for or click is added with their links.
 
 - **Routes.** Click a person, choose "Find a route from this person", then click or search the person to reach. The page lists every shortest route and some longer ones; click a route to highlight it. "Only along follows" keeps routes where each person follows the next.
@@ -88,7 +88,7 @@ spotify-graph bots                  # who is treated as a bot, and why
 spotify-graph mark-bot "name or id"    # treat as a bot
 spotify-graph unmark-bot "name or id"  # treat as a real person (--auto: back to the guess)
 ```
-Rebuild the page with `spotify-graph visualize` afterwards. The page needs an internet connection to load the pictures and the drawing library (vis-network, pinned by integrity hash).
+Rebuild the page with `spotify-graph visualize` afterwards. The page needs an internet connection to load the pictures and the drawing libraries (vis-network, sigma.js and graphology, each pinned by integrity hash).
 
 ## Where data lives
 | Path | Content |

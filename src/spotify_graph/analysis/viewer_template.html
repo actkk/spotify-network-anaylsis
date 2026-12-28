@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://unpkg.com; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://unpkg.com; worker-src blob:; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>__TITLE__</title>
 <style>
@@ -184,6 +184,7 @@
 <main>
   <div id="loading"><div><div id="loadingText">Arranging the network…</div><div class="bar"><i id="progress"></i></div></div></div>
   <div id="graph"></div>
+  <div id="gl" style="position:absolute;inset:0;display:none"></div>
   <div id="views">
     <button class="tab active" id="viewFocus" type="button">Selected people</button>
     <button class="tab" id="viewAll" type="button">Whole network</button>
@@ -234,6 +235,16 @@
 <script type="application/json" id="graph-data">__GRAPH_DATA__</script>
 <script src="https://unpkg.com/vis-network@10.3.18/standalone/umd/vis-network.min.js"
         integrity="sha384-dkmE66yGxSA09UH3vp5mpN0YtD+TQrOeVEPK3JmexiOSAzGoCkRjPvVlV5RXrGpY"
+        crossorigin="anonymous"></script>
+<!-- Drawing with the graphics card (WebGL), for the whole network at once. -->
+<script src="https://unpkg.com/graphology@0.25.4/dist/graphology.umd.min.js"
+        integrity="sha384-643a1dipBp0OHFnm3WeZmMnuJ+ZY/MEll1vTGCjeFzkB/RySh+Almy3Ffn+sxO7y"
+        crossorigin="anonymous"></script>
+<script src="https://unpkg.com/graphology-library@0.8.0/dist/graphology-library.min.js"
+        integrity="sha384-JfW8ehTxF6vKpm17Oz+cpaluYzFMvm6YfXgwbw5Hxzrn0rR6WR+0DDDWPEIv9CtK"
+        crossorigin="anonymous"></script>
+<script src="https://unpkg.com/sigma@2.4.0/build/sigma.min.js"
+        integrity="sha384-kqmavTGLPiJqDsleN0oa6ZH0tdnnPojYsHWMzc3M5hrlYyTcVdzwdHe10AVzSRhQ"
         crossorigin="anonymous"></script>
 <script>
 "use strict";
@@ -431,10 +442,119 @@ function focusPeople() {
   }
   return Array.from(keep);
 }
+// ---- the whole network, drawn by the graphics card ---------------------------
+// vis-network draws on a 2D canvas and gives up beyond a few thousand people.
+// sigma draws with WebGL, so everybody fits: dots coloured by friend group,
+// names appearing as you zoom in.
+let gl = null;  // {renderer, graph, layout, timer, lit, litEdges, special}
+function glAvailable() {
+  if (typeof Sigma === "undefined" || typeof graphology === "undefined" || typeof graphologyLibrary === "undefined") return false;
+  try { return !!document.createElement("canvas").getContext("webgl"); } catch (e) { return false; }
+}
+function glArrange(ms) {
+  if (!gl) return;
+  clearTimeout(gl.timer);
+  if (!gl.layout.isRunning()) gl.layout.start();
+  gl.arranging = true; updateDrawnNote();
+  gl.timer = setTimeout(() => { if (gl) { gl.layout.stop(); gl.arranging = false; updateDrawnNote(); } }, ms);
+}
+function destroyGL() {
+  if (!gl) return;
+  clearTimeout(gl.timer); gl.layout.kill(); gl.renderer.kill(); gl = null;
+}
+function buildGL() {
+  if (network) { network.destroy(); network = null; }
+  nodes = null; edges = null; drawnNodes.clear(); drawnEdges.clear();
+  $("graph").style.display = "none"; $("gl").style.display = ""; $("loading").style.display = "none";
+  renderViews();
+  if (gl) { gl.renderer.refresh(); restyle(); updateDrawnNote(); return; }
+  const hide = hidingBots();
+  const graph = new graphology.Graph({type: "directed", multi: false});
+  const spread = 40 * Math.sqrt(N.length);
+  N.forEach((n, i) => {
+    if (hide && n.bot) return;
+    const angle = Math.random() * 2 * Math.PI, r = spread * Math.sqrt(Math.random());
+    graph.addNode(i, {x: r * Math.cos(angle), y: r * Math.sin(angle), label: n.name,
+                      size: Math.min(14, 1.8 + 0.7 * Math.sqrt(n.in)), color: colorOf(n)});
+  });
+  DATA.edges.forEach(([from, to, mutual], id) => {
+    if (graph.hasNode(from) && graph.hasNode(to)) graph.addEdgeWithKey(id, from, to, {size: mutual ? 0.8 : 0.4, color: "#2b3037"});
+  });
+  const settings = graphologyLibrary.layoutForceAtlas2.inferSettings(graph);
+  settings.barnesHutOptimize = true;
+  settings.slowDown = 3;          // the default crawls for a network this size
+  settings.scalingRatio = 14;     // push groups apart so they can be told apart
+  const layout = new graphologyLibrary.FA2Layout(graph, {settings});
+  const renderer = new Sigma(graph, $("gl"), {
+    labelColor: {color: "#eceef0"}, labelSize: 12, labelRenderedSizeThreshold: 8, labelDensity: 0.5,
+    defaultEdgeType: "line", hideEdgesOnMove: true, allowInvalidContainer: true, zIndex: true, minCameraRatio: 0.005, maxCameraRatio: 3,
+    nodeReducer: (key, data) => {
+      const i = Number(key), state = gl;
+      if (!state) return data;
+      if (state.hideLeaves && neighbours[i].length <= 1 && !(state.lit && state.lit.has(i))) return Object.assign({}, data, {hidden: true});
+      if (!state.lit) return data;
+      // Small as well as dark, so the faded crowd does not cover the lit links.
+      if (!state.lit.has(i)) return Object.assign({}, data, {color: "#262a30", label: "", zIndex: 0, size: Math.min(data.size, 1.1)});
+      return state.special.has(i)
+        ? Object.assign({}, data, {size: data.size + 4, color: "#ffffff", zIndex: 3, forceLabel: true})
+        : Object.assign({}, data, {size: data.size + 1.5, zIndex: 2, forceLabel: state.lit.size <= 60});
+    },
+    edgeReducer: (key, data) => {
+      const state = gl;
+      if (!state) return data;
+      const [from, to, mutual] = DATA.edges[key];
+      if (state.onlyMutual && !mutual) return Object.assign({}, data, {hidden: true});
+      if (!state.lit) return data;
+      if (state.litEdges) {
+        return state.litEdges.has(Number(key)) ? Object.assign({}, data, {color: "#1ed760", size: 3, zIndex: 3}) : Object.assign({}, data, {hidden: true});
+      }
+      if (!state.lit.has(from) || !state.lit.has(to)) return Object.assign({}, data, {hidden: true});
+      const hot = state.special.has(from) || state.special.has(to);
+      if (state.special.size && !hot) return Object.assign({}, data, {hidden: true});
+      const colour = !state.special.size ? "#8b93a0" : mutual ? "#1ed760" : state.special.has(to) ? "#4aa8ff" : "#ffd166";
+      return Object.assign({}, data, {color: colour, size: mutual ? 1.6 : 1, zIndex: 2});
+    },
+  });
+  renderer.on("clickNode", ({node}) => select(Number(node), false, true));
+  renderer.on("clickStage", () => clearSelection());
+  gl = {renderer, graph, layout, timer: null, lit: null, litEdges: null, special: new Set(), arranging: false, onlyMutual: false, hideLeaves: false};
+  glArrange(Math.min(45000, 6000 + N.length));
+  restyle();
+}
+function restyleGL() {
+  const route = activeRoute();
+  gl.onlyMutual = $("onlyMutual").checked; gl.hideLeaves = $("hideLeaves").checked;
+  gl.lit = null; gl.litEdges = null; gl.special = new Set();
+  if (route) {
+    gl.lit = new Set(route); gl.special = new Set(route); gl.litEdges = new Set();
+    for (let k = 0; k + 1 < route.length; k++) gl.litEdges.add(edgeId.get(route[k] + "|" + route[k + 1]));
+  } else if (selected !== null) {
+    gl.lit = new Set((hidingBots() ? clean.neighbours : neighbours)[selected]); gl.lit.add(selected);
+    gl.special = new Set([selected]);
+  } else if (groupFilter !== null) {
+    gl.lit = new Set(groupMembers.get(groupFilter));
+  }
+  gl.renderer.refresh();
+}
+// Move the camera so that these people fill the screen.
+function glShow(ids) {
+  if (!gl) return;
+  const seen = ids.filter((i) => gl.graph.hasNode(i));
+  if (!seen.length) return;
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const i of seen) {
+    const at = gl.renderer.getNodeDisplayData(i);
+    if (!at) continue;
+    x0 = Math.min(x0, at.x); x1 = Math.max(x1, at.x); y0 = Math.min(y0, at.y); y1 = Math.max(y1, at.y);
+  }
+  if (x0 === Infinity) return;
+  const ratio = Math.min(1.2, Math.max(0.03, 1.6 * Math.max(x1 - x0, y1 - y0)));
+  gl.renderer.getCamera().animate({x: (x0 + x1) / 2, y: (y0 + y1) / 2, ratio}, {duration: 500});
+}
 function renderViews() {
   $("viewFocus").classList.toggle("active", mode === "focus");
   $("viewAll").classList.toggle("active", mode === "all");
-  $("drawLimit").style.display = mode === "all" ? "" : "none";
+  $("drawLimit").style.display = mode === "all" && !glAvailable() ? "" : "none";
   const box = $("who"); box.replaceChildren();
   if (mode === "focus" && groupFilter === null) for (const f of focusList) {
     const chip = document.createElement("span"); chip.className = "who";
@@ -524,6 +644,11 @@ function edgesAmong(ids) {
   return out;
 }
 function updateDrawnNote() {
+  if (mode === "all" && gl) {
+    $("drawn").textContent = `All ${fmt(gl.graph.order)} people are drawn with the graphics card` +
+      (gl.arranging ? ", still being arranged." : ".") + " Zoom in to read names.";
+    return;
+  }
   if (mode === "focus") {
     $("drawn").textContent = !drawnNodes.size ? "" : `${fmt(drawnNodes.size)} of ${fmt(N.length)} people are drawn.`;
     return;
@@ -533,6 +658,9 @@ function updateDrawnNote() {
     : `${fmt(drawnNodes.size)} of ${fmt(N.length)} people are drawn. Everybody is in the list; click someone to add them.`;
 }
 function buildGraph() {
+  if (mode === "all" && glAvailable()) { buildGL(); return; }
+  $("gl").style.display = "none"; $("graph").style.display = "";
+  if (gl) { clearTimeout(gl.timer); gl.layout.stop(); gl.arranging = false; }
   if (typeof vis === "undefined") {
     $("loadingText").textContent = "The drawing library could not be loaded. Connect to the internet and reload. " +
       "The list on the left still shows everybody.";
@@ -604,6 +732,7 @@ function draw(ids, anchor) {
 function selectionToFade(chosen) { return chosen.has(selected) ? null : selected; }
 // One pass that sets how everything drawn should look right now.
 function restyle() {
+  if (mode === "all" && gl) { restyleGL(); return; }
   if (!nodes) return;
   const onlyMutual = $("onlyMutual").checked, hideLeaves = $("hideLeaves").checked;
   const route = activeRoute();
@@ -668,13 +797,18 @@ $("onlyMutual").addEventListener("change", restyle);
 $("hideLeaves").addEventListener("change", restyle);
 $("showBots").addEventListener("change", () => {
   // Which people are drawn depends on this, so start the picture again.
+  destroyGL();
   const keep = selected;
   closeRoutes(false); shown = PAGE; renderList(); buildGraph();
-  if (keep !== null && !isHiddenBot(keep) && drawnNodes.has(keep)) select(keep, false, true);
+  if (keep !== null && !isHiddenBot(keep) && (drawnNodes.has(keep) || gl)) select(keep, false, true);
 });
 $("drawLimit").addEventListener("change", () => { closeRoutes(false); selected = null; groupFilter = null; $("groupChip").classList.remove("open"); renderList(); $("detail").classList.remove("open"); markActiveRow(); buildGraph(); });
-$("fit").addEventListener("click", () => network && network.fit({animation: true}));
+$("fit").addEventListener("click", () => {
+  if (mode === "all" && gl) gl.renderer.getCamera().animatedReset({duration: 400});
+  else if (network) network.fit({animation: true});
+});
 $("relayout").addEventListener("click", () => {
+  if (mode === "all" && gl) { glArrange(12000); return; }
   if (!network) return;
   network.setOptions({physics: true});
   setTimeout(() => network && network.setOptions({physics: false}), 4000);
@@ -771,7 +905,7 @@ function showDetail(i) {
   );
   const single = mode === "focus" && groupFilter === null;
   $("addFocus").style.display = single && focusList.length && !focusList.includes(i) && focusList.length < MAX_FOCUS ? "" : "none";
-  $("onlyFocus").style.display = mode === "focus" && !(single && focusList.length === 1 && focusList[0] === i) ? "" : "none";
+  $("onlyFocus").style.display = !(single && focusList.length === 1 && focusList[0] === i) ? "" : "none";
   $("detail").classList.add("open");
   document.querySelector("#detail .d-body").scrollTop = 0;
 }
@@ -810,6 +944,9 @@ function select(i, focus, fromGraph) {
     restyle();
     network.selectNodes([i]);
     if (focus) network.focus(i, {scale: Math.max(network.getScale(), 0.9), animation: {duration: 500}});
+  } else if (mode === "all" && gl) {
+    restyle();
+    if (focus) glShow([i].concat(neighbours[i]));
   }
 }
 function clearSelection() {
@@ -906,6 +1043,8 @@ function setGroup(g) {
     draw(top, members.find((i) => drawnNodes.has(i)));
     restyle(); network.unselectAll();
     network.fit({nodes: top.filter((i) => drawnNodes.has(i)), animation: {duration: 500}});
+  } else if (mode === "all" && gl) {
+    restyle(); glShow(members);
   }
 }
 function clearGroup() {
@@ -1054,6 +1193,7 @@ function drawRoute() {
   }
   restyle();
   if (network && route) network.fit({nodes: route, animation: {duration: 500}});
+  else if (mode === "all" && gl && route) glShow(route);
 }
 function showRoutes(from, to) {
   const found = findRoutes(from, to, $("pDirected").checked);
@@ -1089,7 +1229,7 @@ $("viewFocus").addEventListener("click", () => setMode("focus"));
 $("viewAll").addEventListener("click", () => setMode("all"));
 $("addPerson").addEventListener("click", startAdding);
 $("addFocus").addEventListener("click", () => { if (selected !== null) { const i = selected; selected = null; $("detail").classList.remove("open"); setFocus(focusList.concat([i])); } });
-$("onlyFocus").addEventListener("click", () => { if (selected !== null) { groupFilter = null; $("groupChip").classList.remove("open"); shown = PAGE; renderList(); setFocus([selected]); } });
+$("onlyFocus").addEventListener("click", () => { if (selected !== null) { groupFilter = null; $("groupChip").classList.remove("open"); shown = PAGE; renderList(); mode = "focus"; setFocus([selected]); } });
 $("closePaths").addEventListener("click", () => closeRoutes(true));
 $("pDirected").addEventListener("change", () => routes && showRoutes(routes.from, routes.to));
 $("pSwap").addEventListener("click", () => routes && showRoutes(routes.to, routes.from));
