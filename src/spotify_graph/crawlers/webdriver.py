@@ -15,14 +15,20 @@ def build_chrome_driver(
     headless: bool = True,
     settings: Optional[Settings] = None,
 ) -> webdriver.Chrome:
-    """Instantiate a Chrome driver with sensible defaults."""
+    """Start Chrome tuned for fast, read-only page visits.
+
+    The browser sandbox stays on, and no implicit wait is set: every wait in
+    this project is explicit, so a missing element costs nothing.
+    """
     conf = settings or get_settings()
 
     options = ChromeOptions()
-    options.add_argument("--disable-dev-shm-usage")
-    options.add_argument("--no-sandbox")
-    options.add_argument("--disable-gpu")
-    options.add_argument("--window-size=1920,1080")
+    options.page_load_strategy = "eager"  # do not wait for images and trackers
+    options.add_argument("--window-size=1600,1000")
+    options.add_argument("--lang=en-US")  # counts are parsed from English labels
+    options.add_argument("--mute-audio")
+    options.add_argument("--disable-notifications")
+    options.add_experimental_option("prefs", {"intl.accept_languages": "en-US,en"})
     if headless:
         options.add_argument("--headless=new")
 
@@ -34,7 +40,8 @@ def build_chrome_driver(
         driver = webdriver.Chrome(options=options)
 
     driver.set_page_load_timeout(30)
-    driver.implicitly_wait(5)
+    driver.set_script_timeout(15)
+    driver.implicitly_wait(0)
     return driver
 
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, Iterable, Tuple
+from typing import Dict, List, Tuple
 
 import networkx as nx
 
@@ -12,11 +12,7 @@ from spotify_graph.storage.json_store import JsonGraphStore
 LOGGER = get_logger(__name__)
 
 
-def _display_name(profile: Profile) -> str:
-    return profile.display_name or profile.id
-
-
-def load_state(store: JsonGraphStore | None = None) -> Tuple[Dict[str, Profile], Iterable[Relationship]]:
+def load_state(store: JsonGraphStore | None = None) -> Tuple[Dict[str, Profile], List[Relationship]]:
     repo_store = store or JsonGraphStore()
     profiles = repo_store.load_profiles()
     edges = repo_store.load_edges()
@@ -29,40 +25,22 @@ def build_display_graph(
     store: JsonGraphStore | None = None,
     include_private: bool = True,
 ) -> nx.DiGraph:
+    """Directed graph where an edge ``a -> b`` means ``a`` follows ``b``."""
     profiles, edges = load_state(store)
     graph = nx.DiGraph()
 
     for profile in profiles.values():
         if not include_private and profile.is_private:
             continue
-        data = {
-            key: value
-            for key, value in profile.model_dump(mode="json").items()
-            if value is not None
-        }
-        data["label"] = _display_name(profile)
+        data = {k: v for k, v in profile.model_dump(mode="json").items() if v is not None}
+        data["label"] = profile.display_name or profile.id
         graph.add_node(profile.id, **data)
 
     for edge in edges:
-        source = profiles.get(edge.source_id)
-        target = profiles.get(edge.target_id)
-        if not source or not target:
-            continue
-        if not include_private and (source.is_private or target.is_private):
-            continue
-        edge_data = {
-            key: value
-            for key, value in edge.model_dump(mode="json").items()
-            if value is not None
-        }
-        graph.add_edge(edge.source_id, edge.target_id, **edge_data)
+        if edge.source_id in graph and edge.target_id in graph:
+            graph.add_edge(edge.source_id, edge.target_id)
 
-    LOGGER.info(
-        "Graph contains %d nodes and %d edges (include_private=%s)",
-        graph.number_of_nodes(),
-        graph.number_of_edges(),
-        include_private,
-    )
+    LOGGER.info("Graph contains %d people and %d follow links", graph.number_of_nodes(), graph.number_of_edges())
     return graph
 
 
@@ -73,4 +51,4 @@ def export_graphml(graph: nx.DiGraph, path: Path) -> None:
     LOGGER.info("Graph written to %s", path)
 
 
-__all__ = ["build_display_graph", "export_graphml"]
+__all__ = ["build_display_graph", "export_graphml", "load_state"]

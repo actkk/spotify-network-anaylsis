@@ -1,94 +1,84 @@
 # Spotify Network Analysis
 
-Utilities and automation for exploring Spotify's social graph via the public web interface. Selenium is used for login and follower traversal, the harvested data is cached locally, and NetworkX powers downstream analytics (loop detection, GraphML export, etc.).
+Maps who follows whom on Spotify and lets you explore the result as an interactive graph with everybody's picture and name.
 
-> **Repository URL**: https://github.com/actkk/spotify-network-analysis.git
+A browser (Selenium + Chrome) reads public profile pages, the people and follow links are stored once each in local JSON files, and NetworkX powers the analysis.
 
 ## Features
-- Automated Selenium login with cookie reuse and configurable throttling
-- Breadth-first crawl of follower relationships with caching (no profile is visited twice unless data is missing)
-- Local JSON storage for profiles (`profiles.json`) and edges (`edges.json`) with UTF-8 names and avatars
-- Analytics helpers: GraphML export keyed by display names, triangle (friend-of-friend) detection, loop summaries saved to `data/loops.txt`
+- **No login needed** for public profiles, so no password or session has to be stored at all.
+- **Every person stored once.** Share links, `spotify:user:` URIs and encoded links all reduce to one ID, and every follow link is kept once.
+- **Fast and resumable.** Several browser sessions crawl in parallel, known profiles are never opened again, and progress is saved as it goes. Stop with Ctrl+C and run the same command to continue.
+- **Polite.** When Spotify answers "too many requests", all sessions pause and then carry on.
+- **Interactive graph view** (`visualize`): pictures, names, search, groups, mutual follows and a detail panel per person.
+- **Analysis**: network summary and rankings (`stats`), triangles (`analyze-loops`), GraphML export for Gephi (`export-graph`).
 
 ## Prerequisites
 - macOS or Linux with Python 3.10+
-- Google Chrome and compatible ChromeDriver (installed via Homebrew in this setup)
-- A Spotify account you are authorised to use (respect Spotify's ToS; scraping is at your own risk)
+- Google Chrome. Selenium downloads the matching driver by itself.
 
 ## Quick Start
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements.txt
-cp .env.example .env
-# Populate .env with SPOTIFY_USERNAME and SPOTIFY_PASSWORD (never commit this file)
-python -m spotify_graph.cli --help
+pip install -e ".[dev]"
+spotify-graph scrape https://open.spotify.com/user/<profile_id> --depth 1
+spotify-graph visualize --open
 ```
-
-## Environment Variables (`.env`)
-```
-SPOTIFY_USERNAME=your_username
-SPOTIFY_PASSWORD=your_password
-SPOTIFY_BASE_URL=https://open.spotify.com
-SPOTIFY_LOGIN_URL=https://accounts.spotify.com/en/login?&allow_password=1
-CRAWL_MAX_DEPTH=2
-FOLLOWER_THRESHOLD=1000
-SCROLL_PAUSE_SECONDS=0.3
-MAX_SCROLL_ITERATIONS=30
-MANUAL_LOGIN_TIMEOUT_SECONDS=300
-FOLLOWERS_DOWNLOAD_LIMIT=250
-```
-
-## Cookie-Based Sessions
-Authenticating once and reusing cookies speeds up future crawls:
-```bash
-python -m spotify_graph.cli login-test --no-headless --save-cookies --cookie-file data/cookies.json
-python -m spotify_graph.cli scrape <profile> --use-cookies --cookie-file data/cookies.json --no-headless
-```
-Cookie files act like session tokens—store them securely and regenerate when they expire. `.gitignore` already excludes `.env`, `data/`, and other sensitive artefacts.
-
-Each crawl updates `data/current/` and archives a snapshot under `data/archive/<timestamp>/` so previous runs remain accessible.
+`python -m spotify_graph.cli ...` works too after the install.
 
 ## Crawling
 ```bash
-python -m spotify_graph.cli scrape https://open.spotify.com/user/<profile_id> \
-  --depth 1 \
-  --no-headless \
-  --manual-login
+spotify-graph scrape <profile id, link or share link> --depth 1
 ```
-- Followers are traversed breadth-first up to `depth` levels.
-- Profiles already seen with complete follower data are read from cache; Selenium only visits new or incomplete nodes.
-- High-degree accounts (>= `FOLLOWER_THRESHOLD`) are skipped to keep the graph manageable.
+- Followers are traversed breadth-first up to `--depth` hops. Depth 1 reads the starting profile's followers and each follower's followers.
+- `--workers N` sets how many browser sessions run in parallel (default 3). Spotify limits how fast profiles can be opened, at roughly 20 a minute in testing, so more sessions do not help much.
+- `--max-profiles N` stops after opening N profiles. Run again to continue.
+- `--refresh` re-reads profiles that are already stored.
+- Follower lists with `FOLLOWERS_DOWNLOAD_LIMIT` (250) or more people are skipped, except for the profile you start from. Spotify itself shows at most 1000 followers per list.
+- A page that fails to load is not recorded as private or empty. It is retried on the next run.
 
-## Analytics
-### Export GraphML
+Only follower lists are read. Spotify does not show "following" lists to visitors who are not signed in.
+
+### Signing in (optional)
+Only needed if you want to crawl as yourself.
 ```bash
-python -m spotify_graph.cli export-graph --output data/graph.graphml --exclude-private
+spotify-graph login                      # opens a window, you log in by hand
+spotify-graph scrape <profile> --login   # reuses the saved session
 ```
-Import the resulting GraphML into Gephi, Cytoscape, or NetworkX for custom analysis.
+The session is saved to `data/cookies.json`, readable only by your user. Signing in by hand means your password is never written to a file. `--auto-login` fills the form from `.env` instead, which is less safe and breaks whenever Spotify changes its login page.
 
-### Loop Detection
+## Exploring the result
 ```bash
-python -m spotify_graph.cli analyze-loops --exclude-private
-cat data/loops.txt  # saved friend-of-friend triangles
+spotify-graph visualize --open     # data/graph.html
+spotify-graph stats                # size, groups, best-connected people
+spotify-graph analyze-loops        # triangles, full list in data/loops.txt
+spotify-graph export-graph         # data/graph.graphml for Gephi or Cytoscape
 ```
-Triangles are returned using display names to make inspection easier. The loader writes results to `data/loops.txt` for reuse.
+The graph view is a single HTML file. Circle size shows how many people in the network follow someone, colour shows the group they belong to, and a thick two-way line is a mutual follow. Click a person to see their counts and who they follow. The page needs an internet connection to load the pictures and the drawing library (vis-network, pinned by integrity hash).
 
-### Per-Run Results
-Every crawl produces a fresh snapshot under `data/results/<timestamp>_<slug>/` containing the query-limited `profiles.json`, `edges.json`, and `metadata.json`. These files only include the profiles visited during that run, while `data/master/` retains the global cache to avoid re-scraping unchanged accounts.
+## Where data lives
+| Path | Content |
+| --- | --- |
+| `data/master/` | All people (`profiles.json`) and follow links (`edges.json`) |
+| `data/results/<time>_<name>/` | What one crawl touched |
+| `data/archive/<time>/` | Copy of the master files after each crawl |
+| `data/cookies.json` | Saved session, only if you signed in |
 
-## Development Notes
-- All source lives under `src/spotify_graph`. Set `PYTHONPATH=src` when running modules directly.
-- Formatting and linting are not enforced; follow your usual Python guidelines.
-- Selenium selectors rely on Spotify's current DOM—if the site changes you may need to adjust `profile_page.py`.
+Files are written atomically, so an interrupted run cannot leave a half-written file. A damaged file is reported and never overwritten. Data written by older versions is cleaned up on load: duplicate people and links are merged.
+
+## Settings (`.env`, all optional)
+See `.env.example`. The useful ones are `CRAWL_WORKERS`, `FOLLOWERS_DOWNLOAD_LIMIT`, `PAGE_TIMEOUT_SECONDS` and `REQUEST_DELAY_SECONDS`.
+
+## Development
+```bash
+pytest
+```
+Tests run without a browser. Page selectors live in `src/spotify_graph/crawlers/profile_page.py`; if Spotify changes its site, that is the file to adjust.
 
 ## Security & Compliance
-- Never commit `.env`, `data/`, or any credential files. `.gitignore` covers them by default.
-- Use your personal Spotify account responsibly; scraping may violate Spotify's Terms of Service. Proceed only if you accept that risk.
-- Rotate credentials if Selenium encounters repeated login failures or you suspect cookies were compromised.
-
-## Repository Description (for GitHub)
-"Automation and analytics toolkit for mapping Spotify follower networks with Selenium crawlers and NetworkX-based insights."
+- `data/` and `.env` are ignored by git and created with owner-only permissions. Treat `data/cookies.json` like a password.
+- Names and pictures from other people's profiles are treated as untrusted: the graph view never inserts them as HTML and runs under a strict content security policy.
+- The data describes real people. Keep it private and do not publish it.
+- Automated access may violate Spotify's Terms of Service. Proceed only if you accept that risk.
 
 <img width="525" height="475" alt="image" src="https://github.com/user-attachments/assets/c65ba924-b3d1-44ff-a94a-87bfd4f55706" />

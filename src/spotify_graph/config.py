@@ -4,46 +4,68 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
-from dotenv import load_dotenv
-from pydantic import Field
-from pydantic import field_validator
-from pydantic_settings import BaseSettings
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_PATH = PROJECT_ROOT / ".env"
 
 
-def load_environment() -> None:
-    """Load environment variables from the project .env file if it exists."""
-    load_dotenv(dotenv_path=ENV_PATH, override=False)
-
-
 class Settings(BaseSettings):
-    spotify_username: str = Field(..., env="SPOTIFY_USERNAME")
-    spotify_password: str = Field(..., env="SPOTIFY_PASSWORD")
-    spotify_base_url: str = Field("https://open.spotify.com", env="SPOTIFY_BASE_URL")
-    spotify_login_url: str = Field(
-        "https://accounts.spotify.com/en/login?&allow_password=1",
-        env="SPOTIFY_LOGIN_URL",
-    )
-    crawl_max_depth: int = Field(1, ge=1, env="CRAWL_MAX_DEPTH")
-    follower_threshold: int = Field(1000, ge=0, env="FOLLOWER_THRESHOLD")
-    chrome_driver_path: Optional[str] = Field(None, env="CHROME_DRIVER_PATH")
-    scroll_pause_seconds: float = Field(0.3, ge=0.0, env="SCROLL_PAUSE_SECONDS")
-    max_scroll_iterations: int = Field(30, ge=1, env="MAX_SCROLL_ITERATIONS")
-    manual_login_timeout_seconds: int = Field(300, ge=30, env="MANUAL_LOGIN_TIMEOUT_SECONDS")
-    followers_download_limit: int = Field(250, ge=0, env="FOLLOWERS_DOWNLOAD_LIMIT")
+    """Runtime settings, read from environment variables and ``.env``.
+
+    Credentials are optional: public profiles can be crawled without logging
+    in, and a manual browser login never needs the password on disk.
+    """
+
+    model_config = SettingsConfigDict(env_file=ENV_PATH, env_file_encoding="utf-8", extra="ignore")
+
+    spotify_username: Optional[str] = None
+    spotify_password: Optional[SecretStr] = None
+    spotify_base_url: str = "https://open.spotify.com"
+    spotify_login_url: str = "https://accounts.spotify.com/en/login?&allow_password=1"
+    crawl_max_depth: int = Field(1, ge=1)
+    follower_threshold: int = Field(1000, ge=0)
+    followers_download_limit: int = Field(250, ge=0)
+    chrome_driver_path: Optional[str] = None
+    crawl_workers: int = Field(3, ge=1, le=8)
+    page_timeout_seconds: float = Field(10.0, ge=1.0)
+    request_delay_seconds: float = Field(0.2, ge=0.0)
+    save_every: int = Field(20, ge=1)
+    scroll_pause_seconds: float = Field(0.3, ge=0.0)
+    max_scroll_iterations: int = Field(30, ge=1)
+    manual_login_timeout_seconds: int = Field(300, ge=30)
+
+    @field_validator("spotify_username", "spotify_password", "chrome_driver_path", mode="before")
+    @classmethod
+    def _blank_is_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("spotify_base_url")
-    def strip_trailing_slash(cls, value: str) -> str:
-        return value.rstrip("/")
+    @classmethod
+    def _https_base_url(cls, value: str) -> str:
+        value = value.rstrip("/")
+        if not value.startswith("https://"):
+            raise ValueError("SPOTIFY_BASE_URL must start with https://")
+        return value
+
+    @property
+    def has_credentials(self) -> bool:
+        return bool(self.spotify_username and self.spotify_password)
+
+    @property
+    def follower_list_limit(self) -> int:
+        """Largest follower list worth downloading (0 means no limit)."""
+        limits = [n for n in (self.followers_download_limit, self.follower_threshold) if n > 0]
+        return min(limits) if limits else 0
 
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    load_environment()
-    return Settings()  # type: ignore[call-arg]
+    return Settings()
 
 
-__all__ = ["Settings", "get_settings", "load_environment", "PROJECT_ROOT"]
+__all__ = ["Settings", "get_settings", "PROJECT_ROOT", "ENV_PATH"]

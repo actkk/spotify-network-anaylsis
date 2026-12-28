@@ -4,6 +4,8 @@
 # Python cache
 __pycache__/
 *.pyc
+*.egg-info/
+.pytest_cache/
 
 # Local environment & secrets
 .env
@@ -17,6 +19,7 @@ __pycache__/
 *.log
 *.png
 *.html
+!src/**/*.html
 
 # OS files
 .DS_Store

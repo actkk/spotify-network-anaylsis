@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Iterable, List
@@ -11,22 +12,18 @@ from spotify_graph.logging import get_logger
 
 LOGGER = get_logger(__name__)
 
-SAFE_COOKIE_KEYS = {
-    "domain",
-    "expiry",
-    "httpOnly",
-    "name",
-    "path",
-    "secure",
-    "value",
-    "sameSite",
-}
+SAFE_COOKIE_KEYS = {"domain", "expiry", "httpOnly", "name", "path", "secure", "value", "sameSite"}
+ALLOWED_DOMAIN_SUFFIX = "spotify.com"
+
+
+def _is_spotify_cookie(cookie: dict) -> bool:
+    domain = str(cookie.get("domain") or "").lstrip(".").lower()
+    return domain == ALLOWED_DOMAIN_SUFFIX or domain.endswith("." + ALLOWED_DOMAIN_SUFFIX)
 
 
 def _sanitize_cookie(cookie: dict) -> dict:
     sanitized = {key: cookie[key] for key in SAFE_COOKIE_KEYS if key in cookie}
-    # Selenium expects expiry as int
-    if "expiry" in sanitized and sanitized["expiry"] is not None:
+    if sanitized.get("expiry") is not None:
         try:
             sanitized["expiry"] = int(sanitized["expiry"])
         except (ValueError, TypeError):
@@ -35,34 +32,31 @@ def _sanitize_cookie(cookie: dict) -> dict:
 
 
 def save_cookies(driver: WebDriver, path: Path, *, domains: Iterable[str]) -> None:
+    """Save Spotify session cookies to a file only the owner can read.
+
+    The file works like a password for the account. Keep it private.
+    """
     path = path.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    try:
-        original_url = driver.current_url
-    except Exception:  # noqa: BLE001
-        original_url = None
-
-    all_cookies: List[dict] = []
+    collected: dict[tuple, dict] = {}
     for domain in domains:
         try:
-            LOGGER.debug("Collecting cookies for %s", domain)
             driver.get(domain)
             time.sleep(1)
-            cookies = driver.get_cookies()
-            all_cookies.extend(_sanitize_cookie(cookie) for cookie in cookies)
+            for cookie in driver.get_cookies():
+                if _is_spotify_cookie(cookie):
+                    clean = _sanitize_cookie(cookie)
+                    collected[(clean.get("domain"), clean.get("path"), clean.get("name"))] = clean
         except Exception as exc:  # noqa: BLE001
             LOGGER.warning("Failed to collect cookies for %s: %s", domain, exc)
 
-    if original_url:
-        try:
-            driver.get(original_url)
-        except Exception:  # noqa: BLE001
-            LOGGER.debug("Unable to restore original URL after saving cookies")
-
-    with path.open("w", encoding="utf-8") as fp:
-        json.dump(all_cookies, fp, indent=2)
-    LOGGER.info("Saved %d cookies to %s", len(all_cookies), path)
+    all_cookies: List[dict] = list(collected.values())
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fp:
+        json.dump(all_cookies, fp, indent=1)
+    os.chmod(path, 0o600)
+    LOGGER.info("Saved %d cookies to %s (owner-only file)", len(all_cookies), path)
 
 
 def load_cookies(driver: WebDriver, path: Path, *, base_domain: str) -> bool:
@@ -71,29 +65,38 @@ def load_cookies(driver: WebDriver, path: Path, *, base_domain: str) -> bool:
         LOGGER.info("Cookie file %s not found", cookie_path)
         return False
 
-    LOGGER.info("Loading cookies from %s", cookie_path)
-    with cookie_path.open("r", encoding="utf-8") as fp:
-        cookies = json.load(fp)
+    try:
+        mode = cookie_path.stat().st_mode & 0o777
+        if mode & 0o077:
+            LOGGER.warning("%s is readable by other users; tightening it to owner-only", cookie_path)
+            cookie_path.chmod(0o600)
+    except OSError:
+        pass
+
+    try:
+        with cookie_path.open("r", encoding="utf-8") as fp:
+            cookies = json.load(fp)
+    except (json.JSONDecodeError, OSError) as exc:
+        LOGGER.error("Could not read cookie file %s: %s", cookie_path, exc)
+        return False
 
     try:
         driver.get(base_domain)
     except Exception as exc:  # noqa: BLE001
-        LOGGER.error("Failed to open base domain %s before loading cookies: %s", base_domain, exc)
+        LOGGER.error("Failed to open %s before loading cookies: %s", base_domain, exc)
         return False
 
     applied = 0
-    for cookie in cookies:
-        sanitized = _sanitize_cookie(cookie)
+    for cookie in cookies if isinstance(cookies, list) else []:
+        if not isinstance(cookie, dict) or not _is_spotify_cookie(cookie):
+            continue
         try:
-            driver.add_cookie(sanitized)
+            driver.add_cookie(_sanitize_cookie(cookie))
             applied += 1
-        except Exception as exc:  # noqa: BLE001
-            LOGGER.debug("Failed to add cookie %s: %s", sanitized.get("name"), exc)
+        except Exception:  # noqa: BLE001 - cookies for the other Spotify host are rejected here
             continue
 
-    LOGGER.info("Loaded %d cookies", applied)
-    driver.refresh()
-    time.sleep(1)
+    LOGGER.debug("Loaded %d cookies", applied)
     return applied > 0
 
 

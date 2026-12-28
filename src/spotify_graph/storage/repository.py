@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional
+from datetime import datetime
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from spotify_graph.logging import get_logger
 from spotify_graph.models.profile import Profile, Relationship
@@ -10,81 +10,92 @@ from spotify_graph.storage.json_store import JsonGraphStore
 LOGGER = get_logger(__name__)
 
 
-@dataclass
 class GraphRepository:
-    store: JsonGraphStore = field(default_factory=JsonGraphStore)
-    profiles: Dict[str, Profile] = field(default_factory=dict)
-    edges: List[Relationship] = field(default_factory=list)
+    """In-memory graph where every profile and every edge exists once."""
 
-    def __post_init__(self) -> None:
-        try:
-            self.profiles = self.store.load_profiles()
-            self.edges = self.store.load_edges()
-            LOGGER.debug(
-                "Loaded repository state with %d profiles and %d edges",
-                len(self.profiles),
-                len(self.edges),
-            )
-            follower_map: Dict[str, List[str]] = {}
-            for edge in self.edges:
-                if edge.relation_type == "follower":
-                    follower_map.setdefault(edge.target_id, []).append(edge.source_id)
-            for pid, followers in follower_map.items():
-                profile = self.profiles.get(pid)
-                if profile:
-                    profile.followers_fetch_attempted = True
-                    profile.followers_fetched = bool(followers)
-        except Exception as exc:  # noqa: BLE001
-            LOGGER.error("Failed to load existing data: %s", exc)
-            self.profiles = {}
-            self.edges = []
+    def __init__(self, store: Optional[JsonGraphStore] = None) -> None:
+        self.store = store or JsonGraphStore()
+        self.profiles: Dict[str, Profile] = self.store.load_profiles()
+        self._edges: Dict[Tuple[str, str], Relationship] = {}
+        self._followers: Dict[str, Dict[str, None]] = {}
+        for edge in self.store.load_edges():
+            self.add_edge(edge)
 
-    def upsert_profile(self, profile: Profile) -> None:
-        existing = self.profiles.get(profile.id)
-        if existing:
-            profile.followers_fetch_attempted = (
-                profile.followers_fetch_attempted or existing.followers_fetch_attempted
-            )
-            profile.followers_fetched = (
-                profile.followers_fetched or existing.followers_fetched
-            )
-            profile.followers_oversized = (
-                profile.followers_oversized or existing.followers_oversized
-            )
-        self.profiles[profile.id] = profile
+        # Data written by older versions has no fetch flags; follower edges
+        # pointing at a profile prove its list was read.
+        for profile_id in self._followers:
+            profile = self.profiles.get(profile_id)
+            if profile and not profile.followers_fetch_attempted:
+                profile.followers_fetch_attempted = True
+                profile.followers_fetched = True
+        LOGGER.debug("Loaded %d profiles and %d edges", len(self.profiles), len(self._edges))
 
-    def add_edge(self, edge: Relationship) -> None:
-        if edge not in self.edges:
-            self.edges.append(edge)
+    @property
+    def edges(self) -> List[Relationship]:
+        return list(self._edges.values())
 
     def find_profile(self, profile_id: str) -> Optional[Profile]:
         return self.profiles.get(profile_id)
 
+    def upsert_profile(self, profile: Profile, *, partial: bool = False) -> bool:
+        """Store a profile. Returns True when the person is new.
+
+        ``partial`` marks records read from a follower card, which only know
+        the name and picture. They never overwrite counts or flags that a
+        full profile visit established.
+        """
+        existing = self.profiles.get(profile.id)
+        if existing is None:
+            self.profiles[profile.id] = profile
+            return True
+
+        if partial:
+            existing.display_name = profile.display_name or existing.display_name
+            existing.avatar_url = profile.avatar_url or existing.avatar_url
+            existing.profile_url = existing.profile_url or profile.profile_url
+            existing.last_seen_at = profile.last_seen_at
+            return False
+
+        profile.display_name = profile.display_name or existing.display_name
+        profile.avatar_url = profile.avatar_url or existing.avatar_url
+        profile.profile_url = profile.profile_url or existing.profile_url
+        if profile.followers is None:
+            profile.followers = existing.followers
+        if profile.following is None:
+            profile.following = existing.following
+        if profile.followers_collected is None:
+            profile.followers_collected = existing.followers_collected
+        profile.followers_fetch_attempted |= existing.followers_fetch_attempted
+        profile.followers_fetched |= existing.followers_fetched
+        profile.followers_oversized |= existing.followers_oversized
+        self.profiles[profile.id] = profile
+        return False
+
+    def add_edge(self, edge: Relationship) -> bool:
+        """Add ``source follows target`` once. Returns True when it is new."""
+        if edge.source_id == edge.target_id or edge.key in self._edges:
+            return False
+        self._edges[edge.key] = edge
+        self._followers.setdefault(edge.target_id, {})[edge.source_id] = None
+        return True
+
+    def bulk_add_edges(self, edges: Iterable[Relationship]) -> int:
+        return sum(1 for edge in edges if self.add_edge(edge))
+
+    def get_follower_ids(self, profile_id: str) -> List[str]:
+        return list(self._followers.get(profile_id, ()))
+
     def get_followers(self, profile_id: str) -> List[Profile]:
-        follower_ids = [
-            edge.source_id
-            for edge in self.edges
-            if edge.relation_type == "follower" and edge.target_id == profile_id
-        ]
-        return [self.profiles[fid] for fid in follower_ids if fid in self.profiles]
+        return [self.profiles[fid] for fid in self.get_follower_ids(profile_id) if fid in self.profiles]
 
     def persist(self) -> None:
-        self.store.save_profiles(self.profiles)
-        self.store.save_edges(self.edges)
+        self.store.save(self.profiles, self.edges)
 
-    def archive_snapshot(self) -> None:
+    def archive_snapshot(self, timestamp: Optional[datetime] = None) -> None:
         try:
-            self.store.archive_snapshot()
-        except Exception as exc:  # noqa: BLE001
+            self.store.archive_snapshot(timestamp)
+        except OSError as exc:
             LOGGER.error("Failed to archive snapshot: %s", exc)
-
-    def bulk_add_profiles(self, profiles: Iterable[Profile]) -> None:
-        for profile in profiles:
-            self.upsert_profile(profile)
-
-    def bulk_add_edges(self, edges: Iterable[Relationship]) -> None:
-        for edge in edges:
-            self.add_edge(edge)
 
 
 __all__ = ["GraphRepository"]

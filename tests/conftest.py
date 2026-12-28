@@ -1,0 +1,61 @@
+from __future__ import annotations
+
+import logging
+from typing import Dict, Iterable, List, Optional, Tuple
+
+import pytest
+
+from spotify_graph.config import Settings
+from spotify_graph.crawlers.profile_page import ConnectionsResult, ProfileUnavailable
+from spotify_graph.models import Profile
+from spotify_graph.storage.json_store import JsonGraphStore
+from spotify_graph.storage.repository import GraphRepository
+
+logging.disable(logging.CRITICAL)
+
+
+class FakeScraper:
+    """Stands in for the browser. ``graph`` maps id -> (follower count, follower ids)."""
+
+    def __init__(
+        self,
+        graph: Dict[str, Tuple[Optional[int], List[str]]],
+        *,
+        unavailable: Iterable[str] = (),
+        missing: Iterable[str] = (),
+    ) -> None:
+        self.graph = graph
+        self.unavailable = set(unavailable)
+        self.missing = set(missing)
+        self.overviews: List[str] = []
+        self.lists: List[str] = []
+
+    def fetch_profile_overview(self, profile_id: str) -> Profile:
+        self.overviews.append(profile_id)
+        if profile_id in self.missing:
+            raise ProfileUnavailable(profile_id)
+        count = self.graph.get(profile_id, (0, []))[0]
+        return Profile(id=profile_id, display_name=profile_id.title(), followers=count, following=3,
+                       avatar_url=f"https://i.scdn.co/image/{profile_id}")
+
+    def fetch_connections(self, profile_id: str, relation: str = "followers", *, expected_count=None):
+        self.lists.append(profile_id)
+        if profile_id in self.unavailable:
+            return ConnectionsResult(status="unavailable")
+        people = [Profile(id=f, display_name=f.title()) for f in self.graph[profile_id][1]]
+        return ConnectionsResult(status="ok" if people else "empty", profiles=people)
+
+
+@pytest.fixture
+def settings() -> Settings:
+    return Settings(_env_file=None, request_delay_seconds=0, crawl_workers=1, save_every=1)
+
+
+@pytest.fixture
+def store(tmp_path) -> JsonGraphStore:
+    return JsonGraphStore(base_path=tmp_path / "data")
+
+
+@pytest.fixture
+def repo(store) -> GraphRepository:
+    return GraphRepository(store=store)

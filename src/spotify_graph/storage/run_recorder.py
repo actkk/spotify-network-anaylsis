@@ -1,26 +1,27 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Set, Tuple
+from typing import Dict, List, Set, Tuple
 
-from spotify_graph.models.profile import Profile
-from spotify_graph.models.profile import Relationship
+from spotify_graph.models.profile import Profile, Relationship
 
 
 @dataclass
 class RunRecorder:
+    """Remembers which profiles and edges one crawl touched."""
+
     profile_ids: Set[str] = field(default_factory=set)
-    _edge_keys: Set[Tuple[str, str, str]] = field(default_factory=set)
-    edges: List[Relationship] = field(default_factory=list)
+    _edges: Dict[Tuple[str, str], Relationship] = field(default_factory=dict)
+
+    @property
+    def edges(self) -> List[Relationship]:
+        return list(self._edges.values())
 
     def record_profile(self, profile: Profile) -> None:
         self.profile_ids.add(profile.id)
 
     def record_edge(self, edge: Relationship) -> None:
-        key = (edge.source_id, edge.target_id, edge.relation_type)
-        if key not in self._edge_keys:
-            self._edge_keys.add(key)
-            self.edges.append(edge)
+        self._edges.setdefault(edge.key, edge)
 
 
 __all__ = ["RunRecorder"]
