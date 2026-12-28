@@ -185,6 +185,7 @@
   <div id="loading"><div><div id="loadingText">Arranging the network…</div><div class="bar"><i id="progress"></i></div></div></div>
   <div id="graph"></div>
   <div id="gl" style="position:absolute;inset:0;display:none"></div>
+  <canvas id="glPics" style="position:absolute;inset:0;width:100%;height:100%;display:none;pointer-events:none"></canvas>
   <div id="views">
     <button class="tab active" id="viewFocus" type="button">Selected people</button>
     <button class="tab" id="viewAll" type="button">Whole network</button>
@@ -461,6 +462,7 @@ function glArrange(ms) {
 function destroyGL() {
   if (!gl) return;
   clearTimeout(gl.timer); gl.layout.kill(); gl.renderer.kill(); gl = null;
+  $("glPics").style.display = "none";
 }
 function buildGL() {
   if (network) { network.destroy(); network = null; }
@@ -515,11 +517,73 @@ function buildGL() {
       return Object.assign({}, data, {color: colour, size: mutual ? 1.6 : 1, zIndex: 2});
     },
   });
+  renderer.on("afterRender", schedulePics);
   renderer.on("clickNode", ({node}) => select(Number(node), false, true));
   renderer.on("clickStage", () => clearSelection());
   gl = {renderer, graph, layout, timer: null, lit: null, litEdges: null, special: new Set(), arranging: false, onlyMutual: false, hideLeaves: false};
   glArrange(Math.min(45000, 6000 + N.length));
   restyle();
+}
+// Profile pictures on top of the WebGL dots. Tens of thousands of pictures
+// cannot all be loaded, so only people who are big enough on screen right
+// now get theirs: zoom in, or select someone, and the pictures appear.
+const picCache = new Map();
+let picFrame = 0;
+function picFor(i) {
+  let img = picCache.get(i);
+  if (img === undefined) {
+    img = null;
+    if (N[i].avatar) {
+      img = new Image();
+      img.referrerPolicy = "no-referrer";
+      img.onload = () => { img.ready = true; schedulePics(); };
+      img.onerror = () => { picCache.set(i, null); };
+      img.src = N[i].avatar;
+    }
+    picCache.set(i, img);
+  }
+  return img && img.ready ? img : null;
+}
+function schedulePics() {
+  if (!picFrame) picFrame = requestAnimationFrame(() => { picFrame = 0; drawPics(); });
+}
+function drawPics() {
+  const canvas = $("glPics");
+  if (!gl || mode !== "all") { canvas.style.display = "none"; return; }
+  canvas.style.display = "";
+  const w = canvas.clientWidth, h = canvas.clientHeight, dpr = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const zoom = 1 / Math.sqrt(gl.renderer.getCamera().getState().ratio);
+  const found = [];
+  gl.graph.forEachNode((key) => {
+    const i = Number(key);
+    const lit = gl.lit ? gl.lit.has(i) : null;
+    if (lit === false) return;
+    if (gl.hideLeaves && neighbours[i].length <= 1 && !lit) return;
+    const data = gl.renderer.getNodeDisplayData(key);
+    if (!data || data.hidden) return;
+    let radius = data.size * zoom;
+    if (lit && gl.lit.size <= 80) radius = Math.max(radius, gl.special.has(i) ? 18 : 12);
+    if (radius < 9) return;
+    const at = gl.renderer.framedGraphToViewport(data);
+    if (at.x < -radius || at.y < -radius || at.x > w + radius || at.y > h + radius) return;
+    found.push([radius, at.x, at.y, i]);
+  });
+  found.sort((a, b) => b[0] - a[0]);
+  for (const [radius, x, y, i] of found.slice(0, 250).reverse()) {
+    const img = picFor(i);
+    if (!img) continue;
+    const side = Math.min(img.naturalWidth, img.naturalHeight);
+    ctx.save();
+    ctx.beginPath(); ctx.arc(x, y, radius, 0, 2 * Math.PI); ctx.clip();
+    ctx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, x - radius, y - radius, 2 * radius, 2 * radius);
+    ctx.restore();
+    ctx.beginPath(); ctx.arc(x, y, radius, 0, 2 * Math.PI);
+    ctx.lineWidth = gl.special.has(i) ? 3 : 2; ctx.strokeStyle = gl.special.has(i) ? "#ffffff" : colorOf(N[i]); ctx.stroke();
+  }
 }
 function restyleGL() {
   const route = activeRoute();
@@ -646,7 +710,7 @@ function edgesAmong(ids) {
 function updateDrawnNote() {
   if (mode === "all" && gl) {
     $("drawn").textContent = `All ${fmt(gl.graph.order)} people are drawn with the graphics card` +
-      (gl.arranging ? ", still being arranged." : ".") + " Zoom in to read names.";
+      (gl.arranging ? ", still being arranged." : ".") + " Zoom in for names and pictures.";
     return;
   }
   if (mode === "focus") {
@@ -659,7 +723,7 @@ function updateDrawnNote() {
 }
 function buildGraph() {
   if (mode === "all" && glAvailable()) { buildGL(); return; }
-  $("gl").style.display = "none"; $("graph").style.display = "";
+  $("gl").style.display = "none"; $("glPics").style.display = "none"; $("graph").style.display = "";
   if (gl) { clearTimeout(gl.timer); gl.layout.stop(); gl.arranging = false; }
   if (typeof vis === "undefined") {
     $("loadingText").textContent = "The drawing library could not be loaded. Connect to the internet and reload. " +
