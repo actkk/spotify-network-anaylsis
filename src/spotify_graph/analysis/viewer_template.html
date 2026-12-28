@@ -108,6 +108,15 @@
     box-shadow: 0 8px 30px rgba(0,0,0,.45); max-width: calc(100% - 24px);
   }
   #banner.open { display: block; }
+  #views { position: absolute; top: 12px; left: 12px; z-index: 2; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; max-width: calc(100% - 420px); }
+  #views .tab { flex: none; padding: 6px 12px; background: var(--panel); }
+  .who { display: inline-flex; align-items: center; gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 99px; padding: 3px 4px 3px 3px; font-size: 12px; }
+  .who img { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; }
+  .who button { background: none; border: none; color: var(--muted); cursor: pointer; padding: 0 4px; }
+  #empty { position: absolute; inset: 0; display: none; place-items: center; text-align: center; color: var(--muted); z-index: 1; pointer-events: none; }
+  #empty.open { display: grid; }
+  #empty div { max-width: 420px; line-height: 1.6; }
+  #empty b { color: var(--text); display: block; font-size: 16px; margin-bottom: 6px; }
   #banner button { background: none; border: none; color: var(--muted); cursor: pointer; margin-left: 8px; }
   .route {
     display: block; width: 100%; text-align: left; background: var(--panel-2); border: 1px solid var(--line);
@@ -172,6 +181,13 @@
 <main>
   <div id="loading"><div><div id="loadingText">Arranging the network…</div><div class="bar"><i id="progress"></i></div></div></div>
   <div id="graph"></div>
+  <div id="views">
+    <button class="tab active" id="viewFocus" type="button">Selected people</button>
+    <button class="tab" id="viewAll" type="button">Whole network</button>
+    <span id="who" style="display:contents"></span>
+    <button class="tab" id="addPerson" type="button" style="display:none">+ Add a person</button>
+  </div>
+  <div id="empty"><div><b>Pick a person to see their network</b>Search on the left and click someone: only they and the people around them are drawn. Then use "+ Add a person" to put a second or third person in the same picture and see how they connect. "Whole network" draws everybody at once.</div></div>
   <div class="hint"><span id="drawn"></span> Click a person, then "Find a route" to see how they connect to someone else.</div>
   <section id="detail" aria-live="polite">
     <button class="close" id="close" type="button" aria-label="Close">×</button>
@@ -185,6 +201,8 @@
     </div>
     <div class="d-body">
       <button class="btn primary wide" id="findPath" type="button">Find a route from this person…</button>
+      <button class="btn wide" id="addFocus" type="button" style="display:none">Add to this picture</button>
+      <button class="btn wide" id="onlyFocus" type="button" style="display:none">Show only this person</button>
       <div class="badges" id="dBadges"></div>
       <div class="sub" style="margin-bottom:10px">Lines: <span style="color:#4aa8ff">blue</span> follows this person, <span style="color:#ffd166">yellow</span> is followed by them, <span style="color:#1ed760">green</span> is mutual.</div>
       <div class="grid" id="dGrid"></div>
@@ -375,6 +393,83 @@ $("sort").addEventListener("change", () => { shown = PAGE; renderList(); $("peop
 // such a picture anyway. So the best-connected people are drawn first, and
 // whoever is clicked or searched for is added together with their links.
 let network = null, nodes = null, edges = null;
+// Two screens. "focus": only the chosen people, the people around them and
+// the routes between them. "all": the best-connected part of everybody.
+let mode = "focus";
+let focusList = [];              // the chosen people, at most MAX_FOCUS
+let focusRouteEdges = new Set(); // links on the routes between the chosen people
+let adding = false;              // waiting for a click on the person to add
+const MAX_FOCUS = 4, AROUND_LIMIT = 150;
+function focusPeople() {
+  focusRouteEdges = new Set();
+  if (groupFilter !== null) return groupMembers.get(groupFilter).slice(0, 400);
+  const lists = hidingBots() ? clean.neighbours : neighbours;
+  const keep = new Set(focusList);
+  for (const f of focusList) {
+    let around = (N[f].bot ? neighbours : lists)[f];
+    if (around.length > AROUND_LIMIT) {
+      // Too many to read: keep the ones shared with the other chosen people,
+      // then mutual follows, then the best connected.
+      const others = focusList.filter((g) => g !== f);
+      const score = (j) => 1e6 * others.filter((g) => followsSet[g].has(j) || followsSet[j].has(g)).length
+        + 1e4 * (followsSet[f].has(j) && followsSet[j].has(f) ? 1 : 0) + neighbours[j].length;
+      around = around.slice().sort((a, b) => score(b) - score(a)).slice(0, AROUND_LIMIT);
+    }
+    around.forEach((j) => keep.add(j));
+  }
+  for (let a = 0; a < focusList.length; a++) for (let b = a + 1; b < focusList.length; b++) {
+    for (const route of findRoutes(focusList[a], focusList[b], false).list.slice(0, 4)) {
+      route.forEach((j) => keep.add(j));
+      for (let k = 0; k + 1 < route.length; k++) focusRouteEdges.add(edgeId.get(route[k] + "|" + route[k + 1]));
+    }
+    const direct = edgeId.get(focusList[a] + "|" + focusList[b]);
+    if (direct !== undefined) focusRouteEdges.add(direct);
+  }
+  return Array.from(keep);
+}
+function renderViews() {
+  $("viewFocus").classList.toggle("active", mode === "focus");
+  $("viewAll").classList.toggle("active", mode === "all");
+  $("drawLimit").style.display = mode === "all" ? "" : "none";
+  const box = $("who"); box.replaceChildren();
+  if (mode === "focus" && groupFilter === null) for (const f of focusList) {
+    const chip = document.createElement("span"); chip.className = "who";
+    const name = document.createElement("span"); name.textContent = short(N[f].name);
+    const x = document.createElement("button"); x.type = "button"; x.textContent = "×";
+    x.setAttribute("aria-label", "Remove from the picture");
+    x.addEventListener("click", () => setFocus(focusList.filter((g) => g !== f)));
+    chip.append(avatarImg(N[f]), name, x); box.append(chip);
+  }
+  $("addPerson").style.display = mode === "focus" && groupFilter === null && focusList.length && focusList.length < MAX_FOCUS ? "" : "none";
+  $("empty").classList.toggle("open", mode === "focus" && !focusList.length && groupFilter === null && N.length > 0);
+}
+function setFocus(list) {
+  focusList = list.slice(0, MAX_FOCUS);
+  stopAdding(); closeRoutes(false);
+  if (selected !== null && !focusList.includes(selected)) { selected = null; $("detail").classList.remove("open"); markActiveRow(); }
+  else if (selected !== null) showDetail(selected);
+  buildGraph();
+}
+function setMode(next) {
+  if (mode === next) return;
+  mode = next;
+  stopAdding(); closeRoutes(false);
+  if (groupFilter !== null) { groupFilter = null; $("groupChip").classList.remove("open"); shown = PAGE; renderList(); }
+  selected = null; $("detail").classList.remove("open"); markActiveRow();
+  buildGraph();
+}
+function startAdding() {
+  if (picking !== null) stopPicking();
+  adding = true;
+  $("bannerText").textContent = "Click the person to add, in the list or in the picture.";
+  $("banner").classList.add("open");
+  $("search").focus();
+}
+function stopAdding() {
+  if (!adding) return;
+  adding = false;
+  $("banner").classList.remove("open");
+}
 const drawnNodes = new Set(), drawnEdges = new Set();
 const EDGE_DIM = "rgba(150,158,168,0.22)", EDGE_FADE = "rgba(150,158,168,0.05)";
 const short = (s) => { const a = Array.from(s); return a.length > 22 ? a.slice(0, 21).join("") + "…" : s; };
@@ -394,8 +489,8 @@ function nodeStyle(i, faded) {
   const c = colorOf(N[i]);
   return {
     id: i, opacity: faded ? 0.12 : 1,
-    borderWidth: i === selected ? 5 : 2,
-    color: {border: i === selected ? "#ffffff" : c, background: "#1f2226",
+    borderWidth: i === selected || (mode === "focus" && focusList.includes(i)) ? 5 : 2,
+    color: {border: i === selected || (mode === "focus" && focusList.includes(i)) ? "#ffffff" : c, background: "#1f2226",
             highlight: {border: "#ffffff", background: "#1f2226"}, hover: {border: "#ffffff", background: "#1f2226"}},
     font: {color: faded ? "rgba(236,238,240,0.15)" : "#eceef0"},
   };
@@ -425,6 +520,10 @@ function edgesAmong(ids) {
   return out;
 }
 function updateDrawnNote() {
+  if (mode === "focus") {
+    $("drawn").textContent = !drawnNodes.size ? "" : `${fmt(drawnNodes.size)} of ${fmt(N.length)} people are drawn.`;
+    return;
+  }
   $("drawn").textContent = drawnNodes.size >= N.length
     ? `All ${fmt(N.length)} people are drawn.`
     : `${fmt(drawnNodes.size)} of ${fmt(N.length)} people are drawn. Everybody is in the list; click someone to add them.`;
@@ -439,7 +538,9 @@ function buildGraph() {
   if (network) { network.destroy(); network = null; }
   drawnNodes.clear(); drawnEdges.clear();
   const limit = $("drawLimit").value === "all" ? Infinity : Number($("drawLimit").value);
-  const core = corePeople(limit);
+  const core = mode === "all" ? corePeople(limit) : focusPeople();
+  renderViews();
+  if (!core.length) { nodes = null; edges = null; $("loading").style.display = "none"; updateDrawnNote(); return; }
   core.forEach((i) => drawnNodes.add(i));
   $("loading").style.display = "grid";
   $("progress").style.width = "0";
@@ -471,7 +572,7 @@ function buildGraph() {
     network.fit();
     restyle();
   });
-  network.on("click", (p) => { if (p.nodes.length) select(p.nodes[0], false); else clearSelection(); });
+  network.on("click", (p) => { if (p.nodes.length) select(p.nodes[0], false, true); else clearSelection(); });
   updateDrawnNote();
 }
 // Add people who are not in the picture yet, placed around someone who is.
@@ -496,12 +597,17 @@ function draw(ids, anchor) {
   updateDrawnNote();
 }
 
+function selectionToFade(chosen) { return chosen.has(selected) ? null : selected; }
 // One pass that sets how everything drawn should look right now.
 function restyle() {
   if (!nodes) return;
   const onlyMutual = $("onlyMutual").checked, hideLeaves = $("hideLeaves").checked;
   const route = activeRoute();
   const lit = new Set(), litEdges = new Set();
+  // In the picture of chosen people, choosing one of them again must not
+  // fade everybody else: the picture is already about them.
+  const chosen = mode === "focus" && groupFilter === null ? new Set(focusList) : new Set();
+  const selected = selectionToFade(chosen);
   if (route) {
     route.forEach((i) => lit.add(i));
     for (let k = 0; k + 1 < route.length; k++) litEdges.add(edgeId.get(route[k] + "|" + route[k + 1]));
@@ -533,6 +639,13 @@ function restyle() {
     } else if (inGroup) {
       const inside = lit.has(s) && lit.has(t);
       item.color = inside ? "rgba(200,206,214,0.45)" : EDGE_FADE; item.width = inside ? (mutual ? 1.8 : 0.9) : 0.5;
+    } else if (selected === null && focusRouteEdges.has(id)) {
+      item.color = "#1ed760"; item.width = 3.2;
+    } else if (selected === null && (chosen.has(s) || chosen.has(t))) {
+      const mine = chosen.has(t) ? t : s, many = neighbours[mine].length > 80;
+      const alpha = many ? 0.3 : 0.75;
+      item.color = mutual ? `rgba(30,215,96,${alpha})` : (t === mine ? `rgba(74,168,255,${alpha})` : `rgba(255,209,102,${alpha})`);
+      item.width = many ? 0.8 : (mutual ? 2 : 1.3);
     } else if (selected === null) {
       item.color = EDGE_DIM; item.width = mutual ? 1.6 : 0.7;
     } else if (s !== selected && t !== selected) {
@@ -553,7 +666,7 @@ $("showBots").addEventListener("change", () => {
   // Which people are drawn depends on this, so start the picture again.
   const keep = selected;
   closeRoutes(false); shown = PAGE; renderList(); buildGraph();
-  if (keep !== null && !isHiddenBot(keep)) select(keep, false);
+  if (keep !== null && !isHiddenBot(keep) && drawnNodes.has(keep)) select(keep, false, true);
 });
 $("drawLimit").addEventListener("change", () => { closeRoutes(false); selected = null; groupFilter = null; $("groupChip").classList.remove("open"); renderList(); $("detail").classList.remove("open"); markActiveRow(); buildGraph(); });
 $("fit").addEventListener("click", () => network && network.fit({animation: true}));
@@ -634,10 +747,28 @@ function showDetail(i) {
     peopleSection("Follows", seen(following[i]).filter((x) => !mutualSet.has(x)), "Follows nobody else in this network."),
     note,
   );
+  const single = mode === "focus" && groupFilter === null;
+  $("addFocus").style.display = single && focusList.length && !focusList.includes(i) && focusList.length < MAX_FOCUS ? "" : "none";
+  $("onlyFocus").style.display = mode === "focus" && !(single && focusList.length === 1 && focusList[0] === i) ? "" : "none";
   $("detail").classList.add("open");
   document.querySelector("#detail .d-body").scrollTop = 0;
 }
-function select(i, focus) {
+function select(i, focus, fromGraph) {
+  if (adding) {
+    if (focusList.includes(i)) return;
+    selected = null; $("detail").classList.remove("open");
+    setFocus(focusList.concat([i]));
+    return;
+  }
+  if (mode === "focus" && picking === null && !fromGraph && !(groupFilter === null && focusList.includes(i))) {
+    // Chosen from the list: draw this person's own network.
+    if (groupFilter !== null) { groupFilter = null; $("groupChip").classList.remove("open"); shown = PAGE; renderList(); }
+    closeRoutes(false);
+    focusList = [i];
+    selected = i; showDetail(i); markActiveRow();
+    buildGraph();
+    return;
+  }
   if (picking !== null) {
     if (i === picking) return;
     const from = picking;
@@ -653,7 +784,7 @@ function select(i, focus) {
     // Bring the person and the people around them into the picture.
     const around = (hidingBots() && !N[i].bot ? clean.neighbours : neighbours)[i].slice().sort((a, b) => neighbours[b].length - neighbours[a].length).slice(0, 400);
     draw([i], null);
-    draw(around, i);
+    if (mode === "all") draw(around, i);
     restyle();
     network.selectNodes([i]);
     if (focus) network.focus(i, {scale: Math.max(network.getScale(), 0.9), animation: {duration: 500}});
@@ -747,6 +878,7 @@ function setGroup(g) {
   $("groupDot").style.background = colorOf(N[members[0]]);
   $("groupChip").classList.add("open");
   shown = PAGE; showTab(false); renderList();
+  if (mode === "focus") { buildGraph(); return; }
   if (network) {
     const top = members.slice(0, 300);
     draw(top, members.find((i) => drawnNodes.has(i)));
@@ -756,7 +888,8 @@ function setGroup(g) {
 }
 function clearGroup() {
   groupFilter = null; $("groupChip").classList.remove("open");
-  shown = PAGE; renderList(); restyle();
+  shown = PAGE; renderList();
+  if (mode === "focus") buildGraph(); else restyle();
 }
 $("tabPeople").addEventListener("click", () => showTab(false));
 $("tabGroups").addEventListener("click", () => showTab(true));
@@ -916,6 +1049,7 @@ function closeRoutes(redraw) {
   if (redraw) restyle();
 }
 function startPicking(from) {
+  stopAdding();
   picking = from;
   closeRoutes(false);
   $("detail").classList.remove("open");
@@ -928,7 +1062,12 @@ function stopPicking() {
   $("banner").classList.remove("open");
 }
 $("findPath").addEventListener("click", () => { if (selected !== null) startPicking(selected); });
-$("bannerCancel").addEventListener("click", stopPicking);
+$("bannerCancel").addEventListener("click", () => { stopPicking(); stopAdding(); });
+$("viewFocus").addEventListener("click", () => setMode("focus"));
+$("viewAll").addEventListener("click", () => setMode("all"));
+$("addPerson").addEventListener("click", startAdding);
+$("addFocus").addEventListener("click", () => { if (selected !== null) { const i = selected; selected = null; $("detail").classList.remove("open"); setFocus(focusList.concat([i])); } });
+$("onlyFocus").addEventListener("click", () => { if (selected !== null) { groupFilter = null; $("groupChip").classList.remove("open"); shown = PAGE; renderList(); setFocus([selected]); } });
 $("closePaths").addEventListener("click", () => closeRoutes(true));
 $("pDirected").addEventListener("change", () => routes && showRoutes(routes.from, routes.to));
 $("pSwap").addEventListener("click", () => routes && showRoutes(routes.to, routes.from));

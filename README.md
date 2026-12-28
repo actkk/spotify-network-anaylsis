@@ -59,7 +59,11 @@ spotify-graph stats                # size, groups, best-connected people
 spotify-graph analyze-loops        # triangles, full list in data/loops.txt
 spotify-graph export-graph         # data/graph.graphml for Gephi or Cytoscape
 ```
-The graph view is a single HTML file. Circle size shows how many people in the network follow someone, colour shows the group they belong to, and a thick two-way line is a mutual follow. Click a person to see their counts and who they follow. With a large network only the best-connected people are drawn at first (the "Draw" menu changes how many); anyone you search for or click is added with their links.
+The graph view is a single HTML file. It has two screens:
+
+- **Selected people** (the start screen). Search for someone and click them: only they and the people around them are drawn. "+ Add a person" puts up to four people in the same picture, with the routes between them in green. Clicking a friend group draws just that group.
+- **Whole network.** The best-connected part of everybody at once (slower with a large network).
+ Circle size shows how many people in the network follow someone, colour shows the group they belong to, and a thick two-way line is a mutual follow. Click a person to see their counts and who they follow. With a large network only the best-connected people are drawn at first (the "Draw" menu changes how many); anyone you search for or click is added with their links.
 
 - **Routes.** Click a person, choose "Find a route from this person", then click or search the person to reach. The page lists every shortest route and some longer ones; click a route to highlight it. "Only along follows" keeps routes where each person follows the next.
 - **Friend groups.** The "Friend groups" tab lists small groups of people who are densely linked to each other (at most about 40 people; bigger ones are split). Everyone in a group has at least two links inside it, so people who only follow one popular account are in no group. A person's panel lists the groups they touch. Click one to see only that group.
