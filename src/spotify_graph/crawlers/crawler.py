@@ -43,6 +43,7 @@ class CrawlStats:
     paused_seconds: float = 0.0
     seconds: float = 0.0
     stopped_early: bool = False
+    skipped_bots: int = 0  # bot-like profiles whose lists were not opened
 
 
 class Throttle:
@@ -198,7 +199,9 @@ class SpotifyGraphCrawler:
         repository: Optional[GraphRepository] = None,
         settings: Optional[Settings] = None,
         run_recorder: Optional[RunRecorder] = None,
+        skip_bots: bool = True,
     ) -> None:
+        self.skip_bots = skip_bots
         self.settings = settings or get_settings()
         self.repository = repository or GraphRepository()
         self.run_recorder = run_recorder
@@ -273,6 +276,15 @@ class SpotifyGraphCrawler:
                 for depth in range(depth_limit + 1):
                     if not level:
                         break
+                    if self.skip_bots and depth > 0:
+                        # A bot's lists are thousands of strangers: opening them
+                        # wastes time and drags unrelated people in.
+                        bots = self._bots()
+                        skipped = [pid for pid in level if pid in bots]
+                        if skipped:
+                            stats.skipped_bots += len(skipped)
+                            level = [pid for pid in level if pid not in bots]
+                            LOGGER.info("Depth %d: skipping %d bot-like profiles", depth, len(skipped))
                     to_fetch: List[Tuple[str, bool, bool]] = []
                     for profile_id in level:
                         need_followers, need_following = self._plan(profile_id, depth, profile_id == root_id, refresh)
@@ -351,6 +363,23 @@ class SpotifyGraphCrawler:
     # ------------------------------------------------------------------
 
     RATE_LIMIT_RETRIES = 5
+
+    def _bots(self) -> set:
+        """Profiles that look like bots given everything stored so far."""
+        import networkx as nx
+
+        from spotify_graph.analysis.bots import apply_bot_flags
+
+        graph = nx.DiGraph()
+        for profile in self.repository.profiles.values():
+            graph.add_node(
+                profile.id, label=profile.display_name or profile.id,
+                following=profile.following, following_fetched=profile.following_fetched,
+            )
+        graph.add_edges_from((e.source_id, e.target_id) for e in self.repository.edges)
+        store = self.repository.store
+        marks = store.load_bot_marks() if hasattr(store, "load_bot_marks") else {}
+        return apply_bot_flags(graph, marks)
 
     def _progress(self, depth: int, done: int, total: int) -> None:
         if self.on_progress:

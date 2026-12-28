@@ -185,6 +185,7 @@ def scrape(
     max_profiles: Optional[int] = typer.Option(None, min=1, help="Stop after opening this many profiles."),
     following: str = typer.Option("friends", help="With --login, whose \"following\" lists to read: none, root (only the starting profile), friends (also everybody directly linked to it) or all. These pages count against your account's limit, so 'all' is slow."),
     counts: bool = typer.Option(False, "--counts/--no-counts", help="Also open every profile page to record Spotify's follower counts. One extra page per person, so slower."),
+    skip_bots: bool = typer.Option(True, "--skip-bots/--include-bots", help="Do not open the lists of bot-like profiles."),
 ) -> None:
     """Crawl follower lists breadth-first and store everybody exactly once."""
     configure_logging()
@@ -229,6 +230,7 @@ def scrape(
         pool,
         signed_scrapers=signed_pool,
         following=following,
+        skip_bots=skip_bots,
         repository=repository,
         settings=settings,
         run_recorder=run_recorder,
@@ -303,6 +305,8 @@ def scrape(
         f"added {stats.new_profiles} people and {stats.new_edges} follow links.",
         fg=typer.colors.BLUE,
     )
+    if stats.skipped_bots:
+        typer.echo(f"Skipped {stats.skipped_bots} bot-like profiles (see `spotify-graph bots`).")
     if stats.failed or stats.incomplete:
         typer.secho(
             f"{stats.failed} profiles could not be opened and {stats.incomplete} follower lists did not load. "

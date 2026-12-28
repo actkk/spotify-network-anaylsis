@@ -101,3 +101,25 @@ def test_marks_are_saved_and_used_when_building_the_graph(tmp_path):
     store.set_bot_mark("b", None)
     assert store.load_bot_marks() == {}
     assert build_display_graph(store=store).nodes["b"]["bot"] is False
+
+
+def test_crawl_does_not_open_bot_profiles(tmp_path, settings):
+    from conftest import FakeScraper
+    from spotify_graph.crawlers.crawler import SpotifyGraphCrawler
+
+    world = {
+        "a": (3, ["b", "! spam", "marked"]), "b": (1, ["a"]),
+        "! spam": (1, ["stranger"]), "marked": (1, ["other"]), "stranger": (0, []), "other": (0, []),
+    }
+    store = SqliteGraphStore(base_path=tmp_path)
+    store.set_bot_mark("marked", True)
+    scraper = FakeScraper(world)
+    stats = SpotifyGraphCrawler(scraper, repository=GraphRepository(store=store), settings=settings).crawl("a", 2)
+    assert sorted(scraper.opened) == ["a", "b"]
+    assert stats.skipped_bots == 2
+    assert "stranger" not in GraphRepository(store=SqliteGraphStore(base_path=tmp_path)).profiles
+
+    everything = FakeScraper(world)
+    SpotifyGraphCrawler(everything, repository=GraphRepository(store=SqliteGraphStore(base_path=tmp_path / "x")),
+                        settings=settings, skip_bots=False).crawl("a", 2)
+    assert "! spam" in everything.opened
