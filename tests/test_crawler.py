@@ -19,7 +19,9 @@ def crawl(repo, scraper, settings, root="a", depth=1, **kwargs):
 def test_each_profile_is_opened_once(repo, settings):
     scraper = FakeScraper(TRIANGLE)
     stats = crawl(repo, scraper, settings)
-    assert sorted(scraper.overviews) == ["a", "b", "c"]
+    assert sorted(scraper.opened) == ["a", "b", "c"]
+    assert scraper.overviews == ["a"]          # only the starting profile's own page is opened
+    assert scraper.loads == 4                  # 1 profile page + 3 follower lists
     assert stats.visited == 3 and stats.new_profiles == 3 and stats.new_edges == 5
     assert len(repo.edges) == 5
     # Seeing "a" again in other people's lists must not wipe what was read.
@@ -33,7 +35,7 @@ def test_second_run_opens_nothing_and_adds_nothing(store, settings):
     scraper = FakeScraper(TRIANGLE)
     recorder = RunRecorder()
     stats = crawl(repo, scraper, settings, recorder=recorder)
-    assert scraper.overviews == []
+    assert scraper.opened == []
     assert stats.from_cache == 3 and stats.new_edges == 0
     assert len(repo.edges) == 5
     assert len(json.loads(store.edges_path.read_text())) == 5
@@ -49,7 +51,7 @@ def test_list_that_fails_to_load_is_retried_not_marked_private(store, settings):
 
     scraper = FakeScraper(TRIANGLE)
     crawl(repo, scraper, settings)
-    assert "a" in scraper.overviews
+    assert "a" in scraper.opened
     assert len(repo.edges) == 5
 
 
@@ -61,19 +63,30 @@ def test_missing_profile_does_not_stop_the_crawl(repo, settings):
 
 
 def test_size_limit_spares_the_starting_profile(repo, settings):
-    graph = {"a": (300, ["b"]), "b": (400, ["c"]), "c": (0, [])}
-    scraper = FakeScraper(graph)
-    crawl(repo, scraper, settings, depth=2)
-    assert scraper.lists == ["a"]              # the root is read, the big follower is not
+    # The limit in these tests is 5. The root has 6 followers and is read in
+    # full; "b" also has 6, so only its links to people already known are kept.
+    strangers = [f"s{i}" for i in range(5)]
+    graph = {"a": (6, ["b", "c", "d", "e", "f", "g"]), "b": (6, ["c"] + strangers)}
+    graph.update({k: (0, []) for k in "cdefg"})
+    crawl(repo, FakeScraper(graph), settings, depth=1)
+    assert len(repo.get_follower_ids("a")) == 6
+    assert repo.get_follower_ids("b") == ["c"]
     assert repo.profiles["b"].followers_oversized
-    assert "c" not in repo.profiles
+    assert not any(s in repo.profiles for s in strangers)
+
+
+def test_counts_option_opens_every_profile_page(repo, settings):
+    scraper = FakeScraper(TRIANGLE)
+    crawl(repo, scraper, settings, with_counts=True)
+    assert sorted(scraper.overviews) == ["a", "b", "c"]
+    assert repo.profiles["c"].followers == 1
 
 
 def test_depth_limit(repo, settings):
     chain = {"a": (1, ["b"]), "b": (1, ["c"]), "c": (1, ["d"]), "d": (1, ["e"]), "e": (0, [])}
     scraper = FakeScraper(chain)
     crawl(repo, scraper, settings, depth=1)
-    assert sorted(scraper.overviews) == ["a", "b"]
+    assert sorted(scraper.opened) == ["a", "b"]
     assert set(repo.profiles) == {"a", "b", "c"}
 
 
@@ -81,10 +94,10 @@ def test_max_profiles_stops_and_resumes(store, settings):
     star = {"a": (4, ["b", "c", "d", "e"]), "b": (0, []), "c": (0, []), "d": (0, []), "e": (0, [])}
     first = FakeScraper(star)
     stats = crawl(GraphRepository(store=store), first, settings, max_profiles=3)
-    assert stats.stopped_early and len(first.overviews) == 3
+    assert stats.stopped_early and len(first.opened) == 3
     second = FakeScraper(star)
     crawl(GraphRepository(store=JsonGraphStore(base_path=store.base_path)), second, settings)
-    assert sorted(first.overviews + second.overviews) == ["a", "b", "c", "d", "e"]
+    assert sorted(first.opened + second.opened) == ["a", "b", "c", "d", "e"]
 
 
 def test_parallel_workers_give_the_same_graph(repo, settings):
@@ -93,7 +106,7 @@ def test_parallel_workers_give_the_same_graph(repo, settings):
     scrapers = [FakeScraper(wide) for _ in range(4)]
     crawler = SpotifyGraphCrawler(scrapers, repository=repo, settings=settings)
     crawler.crawl("root", 1)
-    opened = [pid for s in scrapers for pid in s.overviews]
+    opened = [pid for s in scrapers for pid in s.opened]
     assert len(opened) == len(set(opened)) == 31
     assert len(repo.edges) == 30 + 60
 
@@ -120,25 +133,50 @@ def test_parse_counts():
     assert parse_counts(None) == (None, None)
 
 
-def test_rate_limit_pauses_then_retries_the_same_profile(repo, settings, monkeypatch):
+def test_rate_limit_waits_then_repeats_only_that_page(repo, settings):
     class Limited(FakeScraper):
         hits = 0
 
-        def fetch_profile_overview(self, profile_id):
+        def fetch_connections(self, profile_id, relation="followers", *, expected_count=None):
             if profile_id == "b" and self.hits < 2:
                 self.hits += 1
+                self._load()                       # the real browser paces before every load
                 raise RateLimited(profile_id)
-            return super().fetch_profile_overview(profile_id)
+            return super().fetch_connections(profile_id, relation, expected_count=expected_count)
 
     scraper = Limited(TRIANGLE)
     crawler = SpotifyGraphCrawler(scraper, repository=repo, settings=settings)
-    slept = []
-    crawler.throttle._sleep = slept.append
-    monkeypatch.setattr(crawler.throttle, "BASE_PAUSE", 0.02)
-    crawler.throttle._pause = 0.02
+    crawler.throttle.FIRST_PAUSE = 0.01
+    seen = []
+    crawler.throttle.on_pause = seen.append
     stats = crawler.crawl("a", 1)
     assert stats.failed == 0 and stats.rate_limit_pauses == 2
-    assert scraper.overviews.count("b") == 1 and len(repo.edges) == 5
+    assert scraper.lists.count("b") == 1 and len(repo.edges) == 5
+    assert crawler.throttle.interval > 0       # the pace was widened after the pushback
+    assert seen                                # the wait was reported for the progress display
+
+
+def test_throttle_spaces_page_loads_and_adapts():
+    from spotify_graph.crawlers.crawler import Throttle
+
+    slept = []
+    throttle = Throttle(1.0, sleep=slept.append)
+    for _ in range(3):
+        throttle.pace()
+    assert len(slept) == 2 and 0.9 < slept[0] <= 1.0 and 1.9 < slept[1] <= 2.0
+    throttle.hit()
+    assert throttle.interval == 1.5 and throttle.pauses == 1
+    for _ in range(10):
+        throttle.ok()
+    assert 1.39 < throttle.interval < 1.41
+
+
+def test_progress_is_reported(repo, settings):
+    crawler = SpotifyGraphCrawler(FakeScraper(TRIANGLE), repository=repo, settings=settings)
+    events = []
+    crawler.on_progress = lambda depth, done, total: events.append((depth, done, total))
+    crawler.crawl("a", 1)
+    assert events[0] == (0, 0, 1) and (1, 2, 2) in events
 
 
 def test_closed_profile_is_empty_signed_out_and_reread_signed_in(store, settings):
@@ -154,14 +192,14 @@ def test_closed_profile_is_empty_signed_out_and_reread_signed_in(store, settings
     assert set(repo.profiles) == {"me", "x", "y", "z"}
     assert {e.key for e in repo.edges} == {("x", "me"), ("y", "me"), ("me", "x"), ("me", "z")}
     assert repo.profiles["me"].read_signed_in and repo.profiles["me"].following_fetched
-    assert sorted(scraper.overviews) == ["me", "x", "y", "z"]   # following-only people are visited too
+    assert sorted(scraper.opened) == ["me", "x", "y", "z"]      # following-only people are visited too
 
     # A third, signed-in run has nothing left to open.
     again = FakeScraper(graph, hidden=["me"], signed_in=True, following={"me": ["x", "z"]})
     crawler = SpotifyGraphCrawler(again, repository=GraphRepository(store=JsonGraphStore(base_path=store.base_path)), settings=settings)
     crawler.signed_in = True
     crawler.crawl("me", 1)
-    assert again.overviews == []
+    assert again.opened == []
 
 
 def test_being_followed_by_someone_does_not_mark_a_list_as_read(store, settings):

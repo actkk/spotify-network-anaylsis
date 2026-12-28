@@ -31,7 +31,9 @@ class Settings(BaseSettings):
     chrome_driver_path: Optional[str] = None
     crawl_workers: int = Field(3, ge=1, le=8)
     page_timeout_seconds: float = Field(10.0, ge=1.0)
-    request_delay_seconds: float = Field(0.2, ge=0.0)
+    # Starting gap between page loads across all sessions. The crawler widens
+    # it when Spotify pushes back and narrows it again while things go well.
+    request_delay_seconds: float = Field(1.8, ge=0.0)
     save_every: int = Field(20, ge=1)
     scroll_pause_seconds: float = Field(0.3, ge=0.0)
     max_scroll_iterations: int = Field(30, ge=1)

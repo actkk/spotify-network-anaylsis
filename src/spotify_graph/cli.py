@@ -20,7 +20,9 @@ from spotify_graph.crawlers.crawler import ScraperPool, SpotifyGraphCrawler
 from spotify_graph.crawlers.profile_page import ProfilePageScraper, SessionExpired
 from spotify_graph.crawlers.webdriver import build_chrome_driver
 from spotify_graph.ids import canonical_profile_id
-from spotify_graph.logging import configure_logging, get_logger
+from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn, TimeRemainingColumn
+
+from spotify_graph.logging import configure_logging, console, get_logger
 from spotify_graph.models.profile import utcnow
 from spotify_graph.storage.json_store import JsonGraphStore, StoreError, write_json_atomic
 from spotify_graph.storage.repository import GraphRepository
@@ -178,6 +180,7 @@ def scrape(
     cookie_file: Path = typer.Option(DEFAULT_COOKIE_FILE, help="Session cookie file used with --login."),
     refresh: bool = typer.Option(False, help="Re-read profiles even when they are already stored."),
     max_profiles: Optional[int] = typer.Option(None, min=1, help="Stop after opening this many profiles."),
+    counts: bool = typer.Option(False, "--counts/--no-counts", help="Also open every profile page to record Spotify's follower counts. One extra page per person, so slower."),
 ) -> None:
     """Crawl follower lists breadth-first and store everybody exactly once."""
     configure_logging()
@@ -218,8 +221,39 @@ def scrape(
     )
 
     interrupted = False
+    progress = Progress(
+        SpinnerColumn(),
+        TextColumn("{task.description}"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        TextColumn("elapsed"),
+        TimeElapsedColumn(),
+        TextColumn("left"),
+        TimeRemainingColumn(),
+        console=console,
+    )
+    task = progress.add_task("Starting", total=None)
+    label = {"text": "Starting"}
+
+    def on_progress(level: int, done: int, total: int) -> None:
+        label["text"] = f"Depth {level} of {depth}"
+        progress.update(task, description=label["text"], completed=done, total=total or 1)
+        if done == 0:
+            progress.reset(task, description=label["text"], total=total or 1)
+
+    def on_pause(seconds_left: float) -> None:
+        progress.update(task, description=f"{label['text']} · Spotify limit, resuming in {seconds_left:.0f}s")
+
+    def on_resume() -> None:
+        progress.update(task, description=label["text"])
+
+    crawler.on_progress = lambda level, done, total: (on_resume(), on_progress(level, done, total))
+    crawler.throttle.on_pause = on_pause
     try:
-        stats = crawler.crawl(root_id, max_depth=depth, refresh=refresh, max_profiles=max_profiles)
+        with progress:
+            stats = crawler.crawl(
+                root_id, max_depth=depth, refresh=refresh, max_profiles=max_profiles, with_counts=counts
+            )
     except SessionExpired:
         raise _fail("The Spotify session expired. Progress was saved; run `spotify-graph login` and crawl again.")
     except KeyboardInterrupt:
@@ -254,8 +288,8 @@ def scrape(
         )
     if stats.rate_limit_pauses:
         typer.secho(
-            f"Spotify rate limited the crawl {stats.rate_limit_pauses} times; it paused and carried on. "
-            "Fewer --workers will not be slower.",
+            f"Spotify asked to slow down {stats.rate_limit_pauses} times "
+            f"({stats.paused_seconds:.0f}s of waiting in total). The crawl adjusted its pace and carried on.",
             fg=typer.colors.YELLOW,
         )
     if stats.stopped_early:

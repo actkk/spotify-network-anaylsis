@@ -35,8 +35,21 @@ class FakeScraper:
         self.missing = set(missing)
         self.overviews: List[str] = []
         self.lists: List[str] = []
+        self.before_load = None
+        self.loads = 0
+
+    @property
+    def opened(self) -> List[str]:
+        """Profiles this browser touched, each named once."""
+        return list(dict.fromkeys(self.overviews + self.lists))
+
+    def _load(self) -> None:
+        self.loads += 1
+        if self.before_load:
+            self.before_load()
 
     def fetch_profile_overview(self, profile_id: str) -> Profile:
+        self._load()
         self.overviews.append(profile_id)
         if profile_id in self.missing:
             raise ProfileUnavailable(profile_id)
@@ -47,7 +60,11 @@ class FakeScraper:
                        avatar_url=f"https://i.scdn.co/image/{profile_id}")
 
     def fetch_connections(self, profile_id: str, relation: str = "followers", *, expected_count=None):
-        self.lists.append(profile_id)
+        self._load()
+        if relation == "followers":
+            if profile_id in self.missing:
+                raise ProfileUnavailable(profile_id)
+            self.lists.append(profile_id)
         if profile_id in self.unavailable:
             return ConnectionsResult(status="unavailable")
         if profile_id in self.hidden and not self.require_login:
@@ -59,7 +76,7 @@ class FakeScraper:
 
 @pytest.fixture
 def settings() -> Settings:
-    return Settings(_env_file=None, request_delay_seconds=0, crawl_workers=1, save_every=1)
+    return Settings(_env_file=None, request_delay_seconds=0, crawl_workers=1, save_every=1, followers_download_limit=5)
 
 
 @pytest.fixture

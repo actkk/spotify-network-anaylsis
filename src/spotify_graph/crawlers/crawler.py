@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import queue
-import random
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -9,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence
 
 from spotify_graph.config import Settings, get_settings
-from spotify_graph.ids import canonical_profile_id
+from spotify_graph.ids import canonical_profile_id, profile_url
 from spotify_graph.logging import get_logger
 from spotify_graph.models.profile import Profile, Relationship, utcnow
 from spotify_graph.crawlers.profile_page import FOLLOWER_PAGE_CAP, ProfilePageScraper, RateLimited, SessionExpired
@@ -24,6 +23,11 @@ class FetchResult:
     profile: Profile
     followers: List[Profile] = field(default_factory=list)
     following: List[Profile] = field(default_factory=list)
+    # Set for very large lists of people other than the starting profile:
+    # only links to people already in the graph are kept, so a popular
+    # account does not flood it with strangers.
+    followers_known_only: bool = False
+    following_known_only: bool = False
 
 
 @dataclass
@@ -35,35 +39,62 @@ class CrawlStats:
     new_profiles: int = 0
     new_edges: int = 0
     rate_limit_pauses: int = 0
+    paused_seconds: float = 0.0
     seconds: float = 0.0
     stopped_early: bool = False
 
 
 class Throttle:
-    """Shared brake for all browser sessions.
+    """Paces page loads across all browser sessions.
 
-    Spotify answers "too many requests" when profiles are opened too fast.
-    The polite and also the fastest reaction is to pause every session for a
-    while and then continue; hammering on only extends the block.
+    Spotify answers "too many requests" (HTTP 429) when pages are opened too
+    fast. Racing ahead and then sitting out a long block is slower than
+    staying just under the limit, so this keeps a steady gap between page
+    loads, widens it whenever Spotify pushes back, and narrows it again
+    slowly while things go well.
     """
 
-    BASE_PAUSE = 8.0
+    MIN_INTERVAL = 0.6
+    MAX_INTERVAL = 8.0
+    FIRST_PAUSE = 15.0
     MAX_PAUSE = 120.0
 
-    def __init__(self, sleep: Callable[[float], None] = time.sleep) -> None:
+    def __init__(
+        self,
+        interval: float = 1.2,
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+        on_pause: Optional[Callable[[float], None]] = None,
+    ) -> None:
         self._lock = threading.Lock()
         self._sleep = sleep
+        self.on_pause = on_pause          # called with the seconds left while paused
+        self.interval = max(interval, 0.0)
+        self._floor = min(self.MIN_INTERVAL, self.interval)
+        self._next_slot = 0.0
         self._resume_at = 0.0
-        self._pause = self.BASE_PAUSE
+        self._streak = 0
         self.pauses = 0
+        self.paused_seconds = 0.0
 
-    def wait(self) -> None:
+    def pace(self) -> None:
+        """Block until this session may load its next page."""
         while True:
             with self._lock:
-                remaining = self._resume_at - time.monotonic()
-            if remaining <= 0:
-                return
-            self._sleep(min(remaining, 1.0))
+                now = time.monotonic()
+                paused = self._resume_at - now
+                if paused <= 0:
+                    slot = max(now, self._next_slot)
+                    self._next_slot = slot + self.interval
+                    wait = slot - now
+            if paused > 0:
+                if self.on_pause:
+                    self.on_pause(paused)
+                self._sleep(min(paused, 1.0))
+                continue
+            if wait > 0:
+                self._sleep(wait)
+            return
 
     def hit(self) -> float:
         """Record a rate-limit answer; returns the pause now in force."""
@@ -71,17 +102,22 @@ class Throttle:
             now = time.monotonic()
             if self._resume_at > now:  # another session already paused everyone
                 return self._resume_at - now
-            pause = self._pause
+            pause = min(self.FIRST_PAUSE * (2 ** self._streak), self.MAX_PAUSE)
+            self._streak += 1
             self._resume_at = now + pause
-            self._pause = min(self._pause * 2, self.MAX_PAUSE)
+            self.interval = min(max(self.interval, 0.4) * 1.5, self.MAX_INTERVAL)
             self.pauses += 1
-        LOGGER.warning("Spotify is rate limiting. Pausing all sessions for %.0f seconds.", pause)
+            self.paused_seconds += pause
+            interval = self.interval
+        LOGGER.warning(
+            "Spotify asked to slow down. Waiting %.0f s, then loading a page every %.1f s.", pause, interval
+        )
         return pause
 
     def ok(self) -> None:
         with self._lock:
-            if self._resume_at <= time.monotonic():
-                self._pause = max(self.BASE_PAUSE, self._pause * 0.9)
+            self._streak = 0
+            self.interval = max(self._floor, self.interval - 0.01)
 
 
 class ScraperPool:
@@ -154,8 +190,10 @@ class SpotifyGraphCrawler:
         self.settings = settings or get_settings()
         self.repository = repository or GraphRepository()
         self.run_recorder = run_recorder
-        self.throttle = Throttle()
+        self.throttle = Throttle(self.settings.request_delay_seconds)
         self.signed_in = False
+        # Called on the main thread as (depth, done, total) after every profile.
+        self.on_progress: Optional[Callable[[int, int, int], None]] = None
         if isinstance(scrapers, ScraperPool):
             self.pool = scrapers
         else:
@@ -172,6 +210,7 @@ class SpotifyGraphCrawler:
         *,
         refresh: bool = False,
         max_profiles: Optional[int] = None,
+        with_counts: bool = False,
     ) -> CrawlStats:
         root_id = canonical_profile_id(root_profile)
         if not root_id:
@@ -224,15 +263,17 @@ class SpotifyGraphCrawler:
                         depth, len(level), len(to_fetch), len(level) - len(to_fetch),
                     )
                     futures = {
-                        executor.submit(self._fetch_with_pool, pid, pid == root_id): pid
+                        executor.submit(self._fetch_with_pool, pid, pid == root_id, with_counts): pid
                         for pid in to_fetch
                     }
                     opened = 0
+                    self._progress(depth, 0, len(to_fetch))
                     try:
                         for future in as_completed(futures):
                             profile_id = futures[future]
                             stats.visited += 1
                             opened += 1
+                            self._progress(depth, opened, len(to_fetch))
                             try:
                                 result = future.result()
                             except SessionExpired:
@@ -248,8 +289,6 @@ class SpotifyGraphCrawler:
                             if unsaved >= self.settings.save_every:
                                 self.repository.persist()
                                 unsaved = 0
-                            if opened % 25 == 0:
-                                LOGGER.info("  %d/%d opened at this depth", opened, len(to_fetch))
                     except BaseException:
                         for future in futures:
                             future.cancel()
@@ -268,6 +307,7 @@ class SpotifyGraphCrawler:
             # Progress survives Ctrl+C, a crash or an expired session.
             self.repository.persist()
             stats.rate_limit_pauses = self.throttle.pauses
+            stats.paused_seconds = self.throttle.paused_seconds
             stats.seconds = time.monotonic() - started
         return stats
 
@@ -275,33 +315,58 @@ class SpotifyGraphCrawler:
     # Worker side: touches only its own browser, never shared state.
     # ------------------------------------------------------------------
 
-    RATE_LIMIT_RETRIES = 4
+    RATE_LIMIT_RETRIES = 5
 
-    def _fetch_with_pool(self, profile_id: str, is_root: bool) -> FetchResult:
+    def _progress(self, depth: int, done: int, total: int) -> None:
+        if self.on_progress:
+            self.on_progress(depth, done, total)
+
+    def _fetch_with_pool(self, profile_id: str, is_root: bool, with_counts: bool = False) -> FetchResult:
         scraper = self.pool.acquire()
         try:
-            for attempt in range(self.RATE_LIMIT_RETRIES + 1):
-                self.throttle.wait()
-                delay = self.settings.request_delay_seconds
-                if delay:
-                    time.sleep(delay * random.uniform(0.5, 1.5))
-                try:
-                    result = self.fetch_profile(scraper, profile_id, is_root=is_root)
-                except RateLimited:
-                    self.throttle.hit()
-                    if attempt == self.RATE_LIMIT_RETRIES:
-                        raise
-                    continue
-                self.throttle.ok()
-                return result
-            raise AssertionError("unreachable")
+            if hasattr(scraper, "before_load"):
+                scraper.before_load = self.throttle.pace
+            return self.fetch_profile(scraper, profile_id, is_root=is_root, with_counts=with_counts)
         finally:
             self.pool.release(scraper)
 
-    def fetch_profile(self, scraper: ProfilePageScraper, profile_id: str, *, is_root: bool = False) -> FetchResult:
-        """Open one profile and, when allowed, its follower list."""
+    def _call(self, func: Callable, *args, **kwargs):
+        """Run one page read; when Spotify says "slow down", wait and repeat
+        only that page rather than the whole profile."""
+        for attempt in range(self.RATE_LIMIT_RETRIES + 1):
+            try:
+                value = func(*args, **kwargs)
+            except RateLimited:
+                self.throttle.hit()
+                if attempt == self.RATE_LIMIT_RETRIES:
+                    raise
+                continue
+            self.throttle.ok()
+            return value
+        raise AssertionError("unreachable")
+
+    def fetch_profile(
+        self,
+        scraper: ProfilePageScraper,
+        profile_id: str,
+        *,
+        is_root: bool = False,
+        with_counts: bool = False,
+    ) -> FetchResult:
+        """Read one person's lists.
+
+        Only the starting profile's own page is opened by default. Everybody
+        else is already known by name and picture from the list they were
+        found in, so going straight to their lists saves a page per person.
+        """
         signed_in = bool(getattr(scraper, "require_login", False))
-        profile = scraper.fetch_profile_overview(profile_id)
+        if is_root or with_counts:
+            profile = self._call(scraper.fetch_profile_overview, profile_id)
+        else:
+            profile = Profile(
+                id=profile_id,
+                profile_url=profile_url(self.settings.spotify_base_url, profile_id),
+            )
         profile.last_seen_at = utcnow()
         profile.read_signed_in = signed_in
 
@@ -309,44 +374,43 @@ class SpotifyGraphCrawler:
             profile.followers_fetch_attempted = True
             return FetchResult(profile)
 
-        following = self._fetch_following(scraper, profile, is_root) if signed_in else []
-
-        if profile.followers == 0:
-            profile.followers_fetch_attempted = True
-            profile.followers_fetched = True
-            profile.followers_collected = 0
-            return FetchResult(profile, following=following)
-
-        # The profile asked for is always read; others respect the size limit.
         limit = self.settings.follower_list_limit
-        if not is_root and limit and profile.followers is not None and profile.followers >= limit:
-            profile.followers_fetch_attempted = True
-            profile.followers_oversized = True
-            return FetchResult(profile, following=following)
+        result = FetchResult(profile)
 
-        result = scraper.fetch_connections(profile_id, "followers", expected_count=profile.followers)
-        if result.status == "unavailable":
-            # Leave the flags unset so the next run tries this profile again.
-            LOGGER.warning("Follower list for %s did not load; it will be retried next run", profile_id)
-            return FetchResult(profile, following=following)
+        # Followers. The profile asked for is always read; a known-huge list
+        # of anybody else is not even opened.
+        if profile.followers == 0:
+            profile.followers_fetch_attempted = profile.followers_fetched = True
+            profile.followers_collected = 0
+        elif not is_root and limit and profile.followers is not None and profile.followers >= limit:
+            profile.followers_fetch_attempted = profile.followers_oversized = True
+        else:
+            listing = self._call(
+                scraper.fetch_connections, profile_id, "followers", expected_count=profile.followers
+            )
+            if listing.status == "unavailable":
+                # Leave the flags unset so the next run tries this profile again.
+                LOGGER.warning("Follower list for %s did not load; it will be retried next run", profile_id)
+            else:
+                profile.followers_fetch_attempted = profile.followers_fetched = True
+                profile.followers_collected = len(listing.profiles)
+                profile.followers_oversized = listing.truncated
+                result.followers = listing.profiles
+                if not is_root and limit and len(listing.profiles) >= limit:
+                    profile.followers_oversized = True
+                    result.followers_known_only = True
 
-        profile.followers_fetch_attempted = True
-        profile.followers_fetched = True
-        profile.followers_collected = len(result.profiles)
-        profile.followers_oversized = result.truncated
-        return FetchResult(profile, result.profiles, following)
-
-    def _fetch_following(self, scraper: ProfilePageScraper, profile: Profile, is_root: bool) -> List[Profile]:
-        """Read who a profile follows. Spotify only shows this when signed in."""
-        if profile.following == 0:
+        # Following. Spotify only shows this list to signed-in visitors.
+        if signed_in and profile.following != 0:
+            if is_root or profile.following is None or profile.following < FOLLOWER_PAGE_CAP:
+                listing = self._call(scraper.fetch_connections, profile_id, "following")
+                if listing.status != "unavailable":
+                    profile.following_fetched = True
+                    result.following = listing.profiles
+                    result.following_known_only = bool(not is_root and limit and len(listing.profiles) >= limit)
+        elif signed_in:
             profile.following_fetched = True
-            return []
-        # The count includes artists, so the cut-off is the page size itself.
-        if not is_root and profile.following is not None and profile.following >= FOLLOWER_PAGE_CAP:
-            return []
-        result = scraper.fetch_connections(profile.id, "following")
-        profile.following_fetched = True
-        return result.profiles
+        return result
 
     # ------------------------------------------------------------------
     # Main-thread side: the only place stored data changes.
@@ -358,9 +422,10 @@ class SpotifyGraphCrawler:
             stats.new_profiles += 1
         self._record_profile(profile)
 
+        known = self.repository.profiles
         neighbour_ids: List[str] = []
         for follower in result.followers:
-            if follower.id == profile.id:
+            if follower.id == profile.id or (result.followers_known_only and follower.id not in known):
                 continue
             if self.repository.upsert_profile(follower, partial=True):
                 stats.new_profiles += 1
@@ -372,7 +437,7 @@ class SpotifyGraphCrawler:
             neighbour_ids.append(follower.id)
 
         for followed in result.following:
-            if followed.id == profile.id:
+            if followed.id == profile.id or (result.following_known_only and followed.id not in known):
                 continue
             if self.repository.upsert_profile(followed, partial=True):
                 stats.new_profiles += 1

@@ -31,10 +31,12 @@ spotify-graph visualize --open
 spotify-graph scrape <profile id, link or share link> --depth 1
 ```
 - Followers are traversed breadth-first up to `--depth` hops. Depth 1 reads the starting profile's followers and each follower's followers.
-- `--workers N` sets how many browser sessions run in parallel (default 3). Spotify limits how fast profiles can be opened, at roughly 20 a minute in testing, so more sessions do not help much.
+- Spotify limits how fast pages can be opened: about one page every 2 seconds in testing. The crawler keeps a steady pace just under that, widens it when Spotify answers "too many requests", and shows a progress bar with the time left. More `--workers` (default 3) therefore do not make it faster.
+- Only the starting profile's own page is opened. Everybody else is read straight from their lists: one page per person signed out, two signed in. `--counts` also opens each profile page to record Spotify's follower counts, at the cost of one more page per person.
+- Depth 1 is usually what you want for your own network: it reads you and everybody linked to you, which gives all links among your friends. Depth 2 also opens every friend of a friend, often hundreds of profiles.
 - `--max-profiles N` stops after opening N profiles. Run again to continue.
 - `--refresh` re-reads profiles that are already stored.
-- Follower lists with `FOLLOWERS_DOWNLOAD_LIMIT` (250) or more people are skipped, except for the profile you start from. Spotify itself shows at most 1000 followers per list.
+- From lists with `FOLLOWERS_DOWNLOAD_LIMIT` (250) or more people, only links to people already in the graph are kept, so a popular account does not flood it with strangers. The profile you start from is always read in full. Spotify itself shows at most 1000 people per list.
 - A page that fails to load is not recorded as private or empty. It is retried on the next run.
 
 Signed out, only follower lists of open profiles can be read. A closed profile (one that hides its followers and following lists) looks empty, and Spotify never shows "following" lists to signed-out visitors. To crawl your own closed profile, sign in as described below. Signed in, both the followers and the following list of each profile are read, and profiles first seen signed out are read once more.
