@@ -4,6 +4,14 @@ Maps who follows whom on Spotify and lets you explore the result as an interacti
 
 A browser (Selenium + Chrome) reads public profile pages, the people and follow links are stored once each in a local SQLite database, and NetworkX powers the analysis.
 
+## Disclaimer
+This is an unofficial personal and educational project. It is not affiliated with, endorsed by or supported by Spotify, and "Spotify" is a trademark of Spotify AB.
+
+- **Terms of Service.** The tool reads profile pages in a browser the way a visitor would, but automated access may be against Spotify's Terms of Service. Whether and how you use it is your decision and your responsibility. Keep the built-in pacing; do not try to get around rate limits.
+- **Privacy.** The data it collects (names, pictures, who follows whom) describes real people. Use it only for your own analysis, keep it on your own machine, and do not publish, share or sell it. Depending on where you live, laws such as GDPR or KVKK may apply to you. Nothing under `data/` is part of this repository.
+- **Guesses, not facts.** Friend groups, "closest people" and bot detection are estimates from partial data. Closed profiles hide their lists, so missing links are common. Do not treat a result as a statement about a real person.
+- **No warranty.** The software is provided as is, without warranty of any kind. Spotify can change its pages at any time and break it. The authors accept no liability for any use of it.
+
 ## Features
 - **No login needed** for public profiles, so no password or session has to be stored at all.
 - **Every person stored once.** Share links, `spotify:user:` URIs and encoded links all reduce to one ID, and every follow link is kept once.
