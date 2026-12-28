@@ -132,3 +132,13 @@ def test_friend_groups_split_two_cliques():
     found = friend_groups(g)
     assert sorted(sorted(x["members"]) for x in found) == [list("abcd"), list("wxyz")]
     assert found[0]["links_inside"] == 6 and found[0]["mutual_inside"] == 6
+
+
+def test_directly_linked_people_also_get_the_ways_around(graph):
+    graph.add_edge("a", "e")
+    routes = find_routes(graph, "a", "e", extra_steps=1)
+    assert routes == [["a", "e"], ["a", "d", "e"], ["a", "b", "c", "e"]]
+    # The way around is found even when it is much longer than the direct link.
+    chain = nx.DiGraph([("p", "q"), ("p", "r"), ("r", "s"), ("s", "t"), ("t", "q")])
+    assert find_routes(chain, "p", "q", extra_steps=0) == [["p", "q"], ["p", "r", "s", "t", "q"]]
+    assert find_routes(nx.DiGraph([("p", "q")]), "p", "q") == [["p", "q"]]

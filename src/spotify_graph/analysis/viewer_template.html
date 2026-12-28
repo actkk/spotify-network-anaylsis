@@ -594,6 +594,7 @@ function showDetail(i) {
     closeBox.append(personRow(j, `${fmt(shared)} shared ${shared === 1 ? "connection" : "connections"}` + (linked ? "" : " · not linked directly")));
   }
   $("dLists").replaceChildren(
+    groupsSection(i),
     closeBox,
     peopleSection("Mutual follows", mutual, "No mutual follows in this network."),
     peopleSection("Followed by", followers[i].filter((x) => !mutualSet.has(x)), "No one-way followers in this network."),
@@ -647,18 +648,52 @@ function showGroups() {
   if (!groupOrder.length) { const e = document.createElement("div"); e.className = "empty"; e.style.padding = "8px"; e.textContent = "No groups yet: nobody here is linked to anybody else."; box.append(e); }
   for (const g of groupOrder) {
     const members = groupMembers.get(g);
-    const btn = document.createElement("button");
-    btn.type = "button"; btn.className = "person";
-    const dot = document.createElement("i"); dot.className = "dot"; dot.style.background = colorOf(N[members[0]]); dot.textContent = g + 1;
-    const txt = document.createElement("div"); txt.className = "txt";
-    const name = document.createElement("div"); name.className = "name"; name.textContent = groupLabel(g);
-    const meta = document.createElement("div"); meta.className = "meta";
     const others = members.slice(1, 3).map((i) => N[i].name).join(", ");
-    meta.textContent = `${fmt(members.length)} people` + (others ? ` · with ${others}` : "");
-    txt.append(name, meta); btn.append(dot, txt);
-    btn.addEventListener("click", () => setGroup(g));
-    box.append(btn);
+    box.append(groupRow(g, `${fmt(members.length)} people` + (others ? ` · with ${others}` : "")));
   }
+}
+function groupRow(g, text) {
+  const members = groupMembers.get(g);
+  const btn = document.createElement("button");
+  btn.type = "button"; btn.className = "person";
+  const dot = document.createElement("i"); dot.className = "dot"; dot.style.background = colorOf(N[members[0]]); dot.textContent = g + 1;
+  const txt = document.createElement("div"); txt.className = "txt";
+  const name = document.createElement("div"); name.className = "name"; name.textContent = groupLabel(g);
+  const meta = document.createElement("div"); meta.className = "meta"; meta.textContent = text;
+  txt.append(name, meta); btn.append(dot, txt);
+  btn.addEventListener("click", () => setGroup(g));
+  return btn;
+}
+// The groups a person touches: their own, then every group their
+// connections belong to, the ones with most of their connections first.
+function groupsOf(i) {
+  const counts = new Map();
+  for (const j of neighbours[i]) { const g = N[j].group; if (g >= 0) counts.set(g, (counts.get(g) || 0) + 1); }
+  const own = N[i].group;
+  if (own >= 0 && !counts.has(own)) counts.set(own, 0);
+  return Array.from(counts.entries()).sort((a, b) => (b[0] === own) - (a[0] === own) || b[1] - a[1] || a[0] - b[0]);
+}
+function groupsSection(i) {
+  const box = document.createElement("div");
+  const title = document.createElement("h3"); title.textContent = "Friend groups";
+  box.append(title);
+  const found = groupsOf(i);
+  if (!found.length) { const e = document.createElement("div"); e.className = "empty"; e.textContent = "Not part of any group in this network."; box.append(e); return box; }
+  const SHOW = 6;
+  found.forEach(([g, count], k) => {
+    const size = fmt(groupMembers.get(g).length);
+    const row = groupRow(g, (g === N[i].group ? "Their own group · " : "") +
+      `${fmt(count)} of their ${count === 1 ? "connection" : "connections"} · ${size} people in all`);
+    if (k >= SHOW) row.style.display = "none";
+    box.append(row);
+  });
+  if (found.length > SHOW) {
+    const more = document.createElement("button"); more.type = "button"; more.className = "more";
+    more.textContent = `Show ${found.length - SHOW} more groups`;
+    more.addEventListener("click", () => { box.querySelectorAll(".person").forEach((r) => { r.style.display = ""; }); more.remove(); });
+    box.append(more);
+  }
+  return box;
 }
 function groupLabel(g) { return `Around ${N[groupMembers.get(g)[0]].name}`; }
 function showTab(groupsTab) {
@@ -720,12 +755,13 @@ const MAX_ROUTES = 12, WORK_LIMIT = 400000;
 
 function activeRoute() { return routes && routes.list.length ? routes.list[routes.active] : null; }
 
-function distancesTo(target, adjacency) {
+function distancesTo(target, adjacency, blocked) {
   const dist = new Int32Array(N.length).fill(-1);
   dist[target] = 0;
   const queue = [target];
   for (let head = 0; head < queue.length; head++) {
     const u = queue[head];
+    if (u === blocked) continue;  // routes may end at this person but not pass through
     for (const v of adjacency[u]) if (dist[v] < 0) { dist[v] = dist[u] + 1; queue.push(v); }
   }
   return dist;
@@ -735,9 +771,20 @@ function distancesTo(target, adjacency) {
 function findRoutes(from, to, directed) {
   const forward = directed ? following : neighbours;
   const backward = directed ? followers : neighbours;
-  const dist = distancesTo(to, backward);
-  if (dist[from] < 0) return {shortest: -1, list: []};
-  const shortest = dist[from], list = [];
+  let dist = distancesTo(to, backward);
+  if (dist[from] < 0) return {shortest: -1, list: [], direct: false};
+  let shortest = dist[from];
+  const list = [], direct = shortest === 1;
+  if (direct) {
+    // Directly linked: the interesting routes are the ways around, through
+    // other people. Measure distances without passing back through "from".
+    dist = distancesTo(to, backward, from);
+    shortest = -1;
+    for (const v of forward[from]) {
+      if (v !== to && dist[v] >= 0 && (shortest < 0 || dist[v] + 1 < shortest)) shortest = dist[v] + 1;
+    }
+    if (shortest < 0) return {shortest: 1, list: [], direct};
+  }
   let work = 0;
   for (let extra = 0; extra <= 2 && list.length < MAX_ROUTES && work < WORK_LIMIT; extra++) {
     const length = shortest + extra;
@@ -745,14 +792,15 @@ function findRoutes(from, to, directed) {
     const walk = (u) => {
       if (list.length >= MAX_ROUTES || ++work > WORK_LIMIT) return;
       if (u === to) { if (path.length - 1 === length) list.push(path.slice()); return; }
-      const options = forward[u].filter((v) => !used.has(v) && dist[v] >= 0 && path.length + dist[v] <= length);
+      const options = forward[u].filter((v) => !used.has(v) && dist[v] >= 0 && path.length + dist[v] <= length
+        && !(direct && u === from && v === to));
       options.sort((a, b) => dist[a] - dist[b] || N[b].in - N[a].in);
       for (const v of options) { used.add(v); path.push(v); walk(v); path.pop(); used.delete(v); }
     };
     walk(from);
     if (extra === 0 && list.length >= 6) break;
   }
-  return {shortest, list};
+  return {shortest, list, direct};
 }
 function linkText(a, b) {
   const ab = followsSet[a].has(b), ba = followsSet[b].has(a);
@@ -780,9 +828,14 @@ function routeCard(route, k) {
   return card;
 }
 function renderRoutes() {
-  const {from, to, list, shortest} = routes;
+  const {from, to, list, shortest, direct} = routes;
+  const linked = direct ? `Directly linked: ${N[from].name} ${linkText(from, to)}${followsSet[from].has(to) && followsSet[to].has(from) ? "" : " " + N[to].name}. ` : "";
   $("pTitle").textContent = `${N[from].name} → ${N[to].name}`;
   const box = $("pRoutes"); box.replaceChildren();
+  if (!list.length && direct) {
+    $("pSummary").textContent = linked + "There is no other way around through other people in this network.";
+    return;
+  }
   if (!list.length) {
     $("pSummary").textContent = "No route between them in this network.";
     const e = document.createElement("div"); e.className = "empty";
@@ -794,8 +847,8 @@ function renderRoutes() {
   }
   const same = list.filter((r) => r.length - 1 === shortest).length;
   const longer = list.length - same;
-  $("pSummary").textContent =
-    `Shortest route: ${shortest} ${shortest === 1 ? "step" : "steps"}. ` +
+  $("pSummary").textContent = linked +
+    `${direct ? "Shortest way around" : "Shortest route"}: ${shortest} ${shortest === 1 ? "step" : "steps"}. ` +
     `${same}${list.length >= MAX_ROUTES ? "+" : ""} ${same === 1 ? "route" : "routes"} of that length` +
     (longer ? `, ${longer} longer ${longer === 1 ? "one" : "ones"} shown.` : ".");
   list.forEach((route, k) => box.append(routeCard(route, k)));
@@ -812,7 +865,7 @@ function drawRoute() {
 }
 function showRoutes(from, to) {
   const found = findRoutes(from, to, $("pDirected").checked);
-  routes = {from, to, list: found.list, shortest: found.shortest, active: 0};
+  routes = {from, to, list: found.list, shortest: found.shortest, direct: found.direct, active: 0};
   selected = null;
   $("detail").classList.remove("open");
   $("paths").classList.add("open");

@@ -37,12 +37,12 @@ def find_person(graph: nx.DiGraph, query: str) -> str:
     raise PersonNotFound(query, matches[:10])
 
 
-def _distances(neighbours, start: str, limit: Optional[int] = None) -> Dict[str, int]:
+def _distances(neighbours, start: str, blocked: Optional[str] = None) -> Dict[str, int]:
     dist = {start: 0}
     queue = deque([start])
     while queue:
         node = queue.popleft()
-        if limit is not None and dist[node] >= limit:
+        if node == blocked:  # routes may end here but not pass through
             continue
         for other in neighbours(node):
             if other not in dist:
@@ -66,6 +66,10 @@ def find_routes(
     ``along_follows`` every step must be "follows" in the direction of
     travel. Returns the shortest routes, then ones up to ``extra_steps``
     longer, never visiting a person twice, at most ``limit`` in all.
+
+    When the two are directly linked, that one-step route comes first and
+    the rest are the ways around through other people: the shortest of
+    those, whatever its length, and ones up to ``extra_steps`` longer.
     """
     if source not in graph or target not in graph:
         return []
@@ -108,6 +112,15 @@ def find_routes(
                 on_path.discard(path.pop())
 
     routes: List[List[str]] = []
+    if shortest == 1:
+        routes.append([source, target])
+        if limit <= 1:
+            return routes
+        to_target = _distances(backward, target, blocked=source)
+        around = [to_target[n] + 1 for n in set(forward(source)) if n != target and n in to_target]
+        if not around:
+            return routes
+        shortest = min(around)
     for budget in range(shortest, shortest + extra_steps + 1):
         for route in walk(budget):
             routes.append(route)

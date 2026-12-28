@@ -460,7 +460,8 @@ def route(
         console.print(f"No route from {_name(graph, a)} to {_name(graph, b)} in the saved network.", markup=False)
         raise typer.Exit(code=1)
     shortest = len(routes[0]) - 1
-    console.print(f"Shortest route: {shortest} step(s).  -> follows, <- is followed by, <-> both", markup=False)
+    note = " They are directly linked; the rest are ways around through other people." if shortest == 1 else ""
+    console.print(f"Shortest route: {shortest} step(s).{note}  -> follows, <- is followed by, <-> both", markup=False)
     for index, path in enumerate(routes, 1):
         parts = [_name(graph, path[0])]
         for x, y in zip(path, path[1:]):
