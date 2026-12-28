@@ -67,12 +67,12 @@
   }
   .bar { width: 240px; height: 4px; background: var(--panel-2); border-radius: 2px; margin: 12px auto 0; overflow: hidden; }
   .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .15s; }
-  #detail {
+  #detail, #paths {
     position: absolute; top: 12px; right: 12px; bottom: 12px; width: 320px; z-index: 2;
     background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
     display: none; flex-direction: column; min-height: 0; box-shadow: 0 8px 30px rgba(0,0,0,.45);
   }
-  #detail.open { display: flex; }
+  #detail.open, #paths.open { display: flex; }
   .d-head { padding: 16px; display: flex; gap: 14px; align-items: center; border-bottom: 1px solid var(--line); }
   .d-head img { width: 76px; height: 76px; border-radius: 50%; object-fit: cover; border: 3px solid var(--line); flex: none; background: var(--panel-2); }
   .d-head h2 { font-size: 17px; margin: 0; word-break: break-word; }
@@ -90,11 +90,41 @@
   .cell span { color: var(--muted); font-size: 11px; }
   h3 { font-size: 12px; color: var(--muted); font-weight: 600; margin: 14px 0 4px; text-transform: uppercase; letter-spacing: .04em; }
   .empty { color: var(--muted); font-size: 13px; }
+  .tabs { display: flex; gap: 6px; padding: 10px 16px 0; }
+  .tab { flex: 1; background: none; border: 1px solid var(--line); border-radius: 8px; padding: 6px; cursor: pointer; color: var(--muted); }
+  .tab.active { color: var(--text); border-color: var(--accent); }
+  .dot { width: 36px; height: 36px; border-radius: 50%; flex: none; display: grid; place-items: center; color: #0f1113; font-weight: 650; font-size: 12px; }
+  .chip { display: none; margin: 8px 16px 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; align-items: center; gap: 8px; }
+  .chip.open { display: flex; }
+  .chip span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip button { background: none; border: none; color: var(--muted); cursor: pointer; }
+  .wide { width: 100%; margin-bottom: 12px; }
+  .btn.primary { border-color: var(--accent); color: var(--accent); }
+  #banner {
+    position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 2; display: none;
+    background: var(--panel); border: 1px solid var(--accent); border-radius: 99px; padding: 8px 16px;
+    box-shadow: 0 8px 30px rgba(0,0,0,.45); max-width: calc(100% - 24px);
+  }
+  #banner.open { display: block; }
+  #banner button { background: none; border: none; color: var(--muted); cursor: pointer; margin-left: 8px; }
+  .route {
+    display: block; width: 100%; text-align: left; background: var(--panel-2); border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px; margin-bottom: 10px; cursor: pointer;
+  }
+  .route:hover { border-color: var(--muted); }
+  .route.active { border-color: var(--accent); }
+  .route .r-title { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .step { display: flex; align-items: center; gap: 10px; }
+  .step img { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; border: 2px solid var(--line); flex: none; }
+  .step span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .link { color: var(--muted); font-size: 11px; margin: 2px 0 2px 13px; padding-left: 12px; border-left: 2px solid var(--line); }
+  .p-head { padding: 16px 40px 12px 16px; border-bottom: 1px solid var(--line); }
+  .p-head h2 { font-size: 16px; margin: 0 0 4px; word-break: break-word; }
   .hint { position: absolute; left: 12px; bottom: 10px; color: var(--muted); font-size: 12px; z-index: 1; pointer-events: none; }
   @media (max-width: 820px) {
     body { grid-template-columns: 1fr; grid-template-rows: 44vh 56vh; overflow: auto; }
     aside { order: 2; border-right: none; border-top: 1px solid var(--line); }
-    #detail { width: auto; left: 12px; }
+    #detail, #paths { width: auto; left: 12px; }
   }
 </style>
 </head>
@@ -114,6 +144,12 @@
       <option value="out">Follows the most people here</option>
       <option value="name">Name (A to Z)</option>
     </select>
+    <select id="drawLimit" aria-label="How many people to draw">
+      <option value="500">Draw the 500 best-connected people</option>
+      <option value="1500" selected>Draw the 1,500 best-connected people</option>
+      <option value="3000">Draw the 3,000 best-connected people</option>
+      <option value="all">Draw everybody (slow for big networks)</option>
+    </select>
     <label class="check"><input type="checkbox" id="onlyMutual"> Show mutual follows only</label>
     <label class="check"><input type="checkbox" id="hideLeaves"> Hide people with a single link</label>
     <div class="row">
@@ -121,13 +157,19 @@
       <button class="btn" id="relayout" type="button">Rearrange</button>
     </div>
   </div>
+  <div class="tabs">
+    <button class="tab active" id="tabPeople" type="button">People</button>
+    <button class="tab" id="tabGroups" type="button">Friend groups</button>
+  </div>
+  <div class="chip" id="groupChip"><i class="dot" id="groupDot" style="width:14px;height:14px"></i><span id="groupName"></span><button id="groupClear" type="button" aria-label="Show everybody">×</button></div>
   <div class="list-title" id="listTitle"></div>
   <div class="people" id="people"></div>
+  <div class="people" id="groups" style="display:none"></div>
 </aside>
 <main>
   <div id="loading"><div><div id="loadingText">Arranging the network…</div><div class="bar"><i id="progress"></i></div></div></div>
   <div id="graph"></div>
-  <div class="hint">Click a person to see who they follow. Scroll to zoom, drag to move.</div>
+  <div class="hint"><span id="drawn"></span> Click a person, then "Find a route" to see how they connect to someone else.</div>
   <section id="detail" aria-live="polite">
     <button class="close" id="close" type="button" aria-label="Close">×</button>
     <div class="d-head">
@@ -139,12 +181,29 @@
       </div>
     </div>
     <div class="d-body">
+      <button class="btn primary wide" id="findPath" type="button">Find a route from this person…</button>
       <div class="badges" id="dBadges"></div>
       <div class="sub" style="margin-bottom:10px">Lines: <span style="color:#4aa8ff">blue</span> follows this person, <span style="color:#ffd166">yellow</span> is followed by them, <span style="color:#1ed760">green</span> is mutual.</div>
       <div class="grid" id="dGrid"></div>
       <div id="dLists"></div>
     </div>
   </section>
+  <section id="paths" aria-live="polite">
+    <button class="close" id="closePaths" type="button" aria-label="Close">×</button>
+    <div class="p-head">
+      <h2 id="pTitle"></h2>
+      <div class="sub" id="pSummary"></div>
+    </div>
+    <div class="d-body">
+      <label class="check" style="margin-bottom:8px"><input type="checkbox" id="pDirected"> Only along follows (each person follows the next)</label>
+      <div class="row" style="margin-bottom:12px">
+        <button class="btn" id="pSwap" type="button">Swap direction</button>
+        <button class="btn" id="pAgain" type="button">Pick someone else</button>
+      </div>
+      <div id="pRoutes"></div>
+    </div>
+  </section>
+  <div id="banner"><span id="bannerText"></span><button id="bannerCancel" type="button">Cancel</button></div>
 </main>
 
 <script type="application/json" id="graph-data">__GRAPH_DATA__</script>
@@ -187,6 +246,7 @@ function avatarImg(n, cls) {
   if (cls) img.className = cls;
   img.alt = "";
   img.loading = "lazy";
+  img.decoding = "async";
   img.referrerPolicy = "no-referrer";
   img.onerror = () => { img.onerror = null; img.src = fallbackAvatar(n); };
   img.src = n.avatar || fallbackAvatar(n);
@@ -194,12 +254,20 @@ function avatarImg(n, cls) {
   return img;
 }
 
-// Who follows whom, by node index.
-const followers = N.map(() => []), following = N.map(() => []);
-for (const [s, t, mutual] of DATA.edges) {
+// ---- the whole network, kept as plain arrays ------------------------------
+// Only part of it is drawn at any time, but lists, search and routes always
+// work on everybody.
+const followers = N.map(() => []), following = N.map(() => []), incident = N.map(() => []);
+const edgeId = new Map();
+DATA.edges.forEach(([s, t, mutual], id) => {
   following[s].push(t); followers[t].push(s);
   if (mutual) { following[t].push(s); followers[s].push(t); }
-}
+  incident[s].push(id); incident[t].push(id);
+  edgeId.set(s + "|" + t, id); edgeId.set(t + "|" + s, id);
+});
+const neighbours = N.map((_, i) => Array.from(new Set(followers[i].concat(following[i]))));
+const followsSet = following.map((list) => new Set(list));
+const searchKey = N.map((n) => (n.name + " " + n.id).toLowerCase());
 
 // ---- header ---------------------------------------------------------------
 $("generated").textContent = "Built " + DATA.generated;
@@ -214,19 +282,34 @@ for (const [value, label] of [
 }
 
 // ---- people list ----------------------------------------------------------
-const PAGE = 300;
-let shown = PAGE, selected = null;
+const PAGE = 100;
+let shown = PAGE, selected = null, groupFilter = null;
+const groupMembers = new Map();
+N.forEach((n, i) => { if (n.group >= 0) { if (!groupMembers.has(n.group)) groupMembers.set(n.group, []); groupMembers.get(n.group).push(i); } });
+for (const members of groupMembers.values()) members.sort((a, b) => neighbours[b].length - neighbours[a].length || N[b].in - N[a].in);
+const groupOrder = Array.from(groupMembers.keys()).sort((a, b) => groupMembers.get(b).length - groupMembers.get(a).length || a - b);
+const byName = (a, b) => N[a].name.localeCompare(N[b].name, undefined, {sensitivity: "base"});
 const sorters = {
   in: (a, b) => N[b].in - N[a].in, rank: (a, b) => N[a].rank - N[b].rank,
   mutual: (a, b) => N[b].mutual - N[a].mutual, out: (a, b) => N[b].out - N[a].out,
   name: () => 0,
 };
-const byName = (a, b) => N[a].name.localeCompare(N[b].name, undefined, {sensitivity: "base"});
+// Sorting ten thousand people on every keystroke is wasteful: sort once per order.
+const orderCache = new Map();
+function ordered(key) {
+  if (!orderCache.has(key)) {
+    const ids = N.map((_, i) => i);
+    ids.sort((a, b) => sorters[key](a, b) || byName(a, b));
+    orderCache.set(key, ids);
+  }
+  return orderCache.get(key);
+}
 
 function personRow(i, meta) {
   const n = N[i];
   const btn = document.createElement("button");
   btn.type = "button"; btn.className = "person" + (i === selected ? " active" : "");
+  btn.dataset.i = i;
   const txt = document.createElement("div"); txt.className = "txt";
   const name = document.createElement("div"); name.className = "name"; name.textContent = n.name;
   const m = document.createElement("div"); m.className = "meta"; m.textContent = meta;
@@ -242,32 +325,57 @@ function listMeta(n) {
 }
 function renderList() {
   const q = $("search").value.trim().toLowerCase();
-  const sorter = sorters[$("sort").value];
-  let ids = N.map((_, i) => i);
-  if (q) ids = ids.filter((i) => N[i].name.toLowerCase().includes(q) || N[i].id.toLowerCase().includes(q));
-  ids.sort((a, b) => sorter(a, b) || byName(a, b));
-  const box = $("people"); box.replaceChildren();
-  $("listTitle").textContent = q ? `${fmt(ids.length)} of ${fmt(N.length)} people` : `${fmt(N.length)} people`;
-  for (const i of ids.slice(0, shown)) box.append(personRow(i, listMeta(N[i])));
+  let ids = ordered($("sort").value);
+  if (groupFilter !== null) ids = ids.filter((i) => N[i].group === groupFilter);
+  if (q) ids = ids.filter((i) => searchKey[i].includes(q));
+  const total = groupFilter !== null ? groupMembers.get(groupFilter).length : N.length;
+  const box = $("people");
+  const rows = document.createDocumentFragment();
+  $("listTitle").textContent = q ? `${fmt(ids.length)} of ${fmt(total)} people` : `${fmt(total)} people`;
+  for (let k = 0; k < ids.length && k < shown; k++) rows.append(personRow(ids[k], listMeta(N[ids[k]])));
   if (ids.length > shown) {
     const more = document.createElement("button");
     more.type = "button"; more.className = "btn more";
     more.textContent = `Show ${fmt(Math.min(PAGE, ids.length - shown))} more`;
     more.addEventListener("click", () => { shown += PAGE; renderList(); });
-    box.append(more);
+    rows.append(more);
   }
-  if (!ids.length) { const e = document.createElement("div"); e.className = "empty"; e.style.padding = "8px"; e.textContent = "Nobody matches that search."; box.append(e); }
+  if (!ids.length) { const e = document.createElement("div"); e.className = "empty"; e.style.padding = "8px"; e.textContent = "Nobody matches that search."; rows.append(e); }
+  box.replaceChildren(rows);
 }
-$("search").addEventListener("input", () => { shown = PAGE; renderList(); });
-$("sort").addEventListener("change", () => { shown = PAGE; renderList(); });
+function markActiveRow() {
+  for (const row of document.querySelectorAll("#people .person.active")) row.classList.remove("active");
+  if (selected === null) return;
+  for (const row of document.querySelectorAll(`#people .person[data-i="${selected}"]`)) row.classList.add("active");
+}
+let searchTimer = 0;
+$("search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { shown = PAGE; renderList(); $("people").scrollTop = 0; }, 120);
+});
+$("sort").addEventListener("change", () => { shown = PAGE; renderList(); $("people").scrollTop = 0; });
 
 // ---- graph ----------------------------------------------------------------
+// A browser cannot draw ten thousand photos smoothly, and nobody can read
+// such a picture anyway. So the best-connected people are drawn first, and
+// whoever is clicked or searched for is added together with their links.
 let network = null, nodes = null, edges = null;
+const drawnNodes = new Set(), drawnEdges = new Set();
 const EDGE_DIM = "rgba(150,158,168,0.22)", EDGE_FADE = "rgba(150,158,168,0.05)";
 const short = (s) => { const a = Array.from(s); return a.length > 22 ? a.slice(0, 21).join("") + "…" : s; };
+const byLinks = N.map((_, i) => i).sort((a, b) => neighbours[b].length - neighbours[a].length || N[b].in - N[a].in);
 
+function corePeople(limit) {
+  if (N.length <= limit) return byLinks.slice();
+  const core = [];
+  for (const i of byLinks) {
+    if (core.length >= limit || neighbours[i].length < 2) break;
+    core.push(i);
+  }
+  return core.length >= 20 ? core : byLinks.slice(0, limit);
+}
 function nodeStyle(i, faded) {
-  const n = N[i], c = colorOf(n);
+  const c = colorOf(N[i]);
   return {
     id: i, opacity: faded ? 0.12 : 1,
     borderWidth: i === selected ? 5 : 2,
@@ -276,35 +384,66 @@ function nodeStyle(i, faded) {
     font: {color: faded ? "rgba(236,238,240,0.15)" : "#eceef0"},
   };
 }
+function nodeItem(i, position) {
+  const n = N[i];
+  return Object.assign(nodeStyle(i, false), {
+    label: short(n.name), shape: "circularImage", image: n.avatar || fallbackAvatar(n),
+    brokenImage: fallbackAvatar(n), value: n.in,
+  }, position || {});
+}
+function edgeItem(id) {
+  const [s, t, mutual] = DATA.edges[id];
+  return {
+    id, from: s, to: t, color: EDGE_DIM, width: mutual ? 1.6 : 0.7,
+    arrows: mutual ? {to: {enabled: true, scaleFactor: 0.35}, from: {enabled: true, scaleFactor: 0.35}}
+                   : {to: {enabled: true, scaleFactor: 0.35}},
+  };
+}
+function edgesAmong(ids) {
+  const out = [];
+  for (const i of ids) for (const id of incident[i]) {
+    if (drawnEdges.has(id)) continue;
+    const [s, t] = DATA.edges[id];
+    if (drawnNodes.has(s) && drawnNodes.has(t)) { drawnEdges.add(id); out.push(edgeItem(id)); }
+  }
+  return out;
+}
+function updateDrawnNote() {
+  $("drawn").textContent = drawnNodes.size >= N.length
+    ? `All ${fmt(N.length)} people are drawn.`
+    : `${fmt(drawnNodes.size)} of ${fmt(N.length)} people are drawn. Everybody is in the list; click someone to add them.`;
+}
 function buildGraph() {
   if (typeof vis === "undefined") {
     $("loadingText").textContent = "The drawing library could not be loaded. Connect to the internet and reload. " +
       "The list on the left still shows everybody.";
-    document.querySelector(".bar").remove();
+    document.querySelector(".bar").style.display = "none";
     return;
   }
-  nodes = new vis.DataSet(N.map((n, i) => Object.assign(nodeStyle(i, false), {
-    label: short(n.name), shape: "circularImage", image: n.avatar || fallbackAvatar(n),
-    brokenImage: fallbackAvatar(n), value: n.in,
-  })));
-  edges = new vis.DataSet(DATA.edges.map(([s, t, mutual], id) => ({
-    id, from: s, to: t, color: EDGE_DIM, width: mutual ? 1.6 : 0.7,
-    arrows: mutual ? {to: {enabled: true, scaleFactor: 0.35}, from: {enabled: true, scaleFactor: 0.35}}
-                   : {to: {enabled: true, scaleFactor: 0.35}},
-  })));
-  const big = N.length > 600;
+  if (network) { network.destroy(); network = null; }
+  drawnNodes.clear(); drawnEdges.clear();
+  const limit = $("drawLimit").value === "all" ? Infinity : Number($("drawLimit").value);
+  const core = corePeople(limit);
+  core.forEach((i) => drawnNodes.add(i));
+  $("loading").style.display = "grid";
+  $("progress").style.width = "0";
+  $("loadingText").textContent = `Arranging ${fmt(core.length)} people…`;
+
+  nodes = new vis.DataSet(core.map((i) => nodeItem(i)));
+  edges = new vis.DataSet(edgesAmong(core));
+  const big = core.length > 600;
   network = new vis.Network($("graph"), {nodes, edges}, {
     layout: {improvedLayout: false},
     nodes: {
       scaling: {min: 12, max: 44, label: {enabled: true, min: 11, max: 20, drawThreshold: 7, maxVisible: 22}},
       font: {color: "#eceef0", strokeWidth: 3, strokeColor: "#0f1113", face: "-apple-system, Segoe UI, Helvetica, Arial"},
-      shapeProperties: {useBorderWithImage: true, interpolation: !big},
+      shapeProperties: {useBorderWithImage: true, interpolation: false},
     },
     edges: {smooth: false, selectionWidth: 0, hoverWidth: 0},
     physics: {
       solver: "forceAtlas2Based",
       forceAtlas2Based: {gravitationalConstant: -70, centralGravity: 0.012, springLength: 110, springConstant: 0.06, avoidOverlap: 0.4},
-      stabilization: {iterations: big ? 220 : 450, updateInterval: 20},
+      stabilization: {iterations: core.length > 2500 ? 120 : big ? 200 : 450, updateInterval: 20},
       maxVelocity: 60, minVelocity: 0.8,
     },
     interaction: {hover: !big, hideEdgesOnDrag: big, hideEdgesOnZoom: big, tooltipDelay: 200},
@@ -314,41 +453,92 @@ function buildGraph() {
     network.setOptions({physics: false});
     $("loading").style.display = "none";
     network.fit();
+    restyle();
   });
   network.on("click", (p) => { if (p.nodes.length) select(p.nodes[0], false); else clearSelection(); });
+  updateDrawnNote();
+}
+// Add people who are not in the picture yet, placed around someone who is.
+function draw(ids, anchor) {
+  if (!network) return;
+  const fresh = ids.filter((i) => !drawnNodes.has(i));
+  if (!fresh.length) return;
+  let centre = network.getViewPosition();
+  const base = anchor !== null && anchor !== undefined && drawnNodes.has(anchor) ? anchor
+             : fresh.map((i) => neighbours[i].find((j) => drawnNodes.has(j))).find((j) => j !== undefined);
+  if (base !== undefined) centre = network.getPositions([base])[base] || centre;
+  const radius = 140 + 14 * Math.sqrt(fresh.length);
+  const start = Math.random() * Math.PI * 2;
+  const items = fresh.map((i, k) => {
+    drawnNodes.add(i);
+    const angle = start + 2 * Math.PI * k / fresh.length;
+    const r = radius * (0.75 + 0.5 * ((k * 7) % 10) / 10);
+    return nodeItem(i, {x: centre.x + r * Math.cos(angle), y: centre.y + r * Math.sin(angle)});
+  });
+  nodes.add(items);
+  edges.add(edgesAmong(fresh));
+  updateDrawnNote();
 }
 
-function applyHighlight() {
-  if (!nodes) return;
-  const near = new Set();
-  if (selected !== null) { near.add(selected); followers[selected].forEach((i) => near.add(i)); following[selected].forEach((i) => near.add(i)); }
-  nodes.update(N.map((_, i) => nodeStyle(i, selected !== null && !near.has(i))));
-  const busy = near.size > 120;
-  edges.update(DATA.edges.map(([s, t, mutual], id) => {
-    if (selected === null) return {id, color: EDGE_DIM, width: mutual ? 1.6 : 0.7};
-    if (s !== selected && t !== selected) return {id, color: EDGE_FADE, width: 0.5};
-    // Someone with hundreds of links would otherwise become a solid wall of lines.
-    const alpha = busy ? 0.28 : 0.9;
-    const colour = mutual ? `rgba(30,215,96,${alpha})` : (t === selected ? `rgba(74,168,255,${alpha})` : `rgba(255,209,102,${alpha})`);
-    return {id, color: colour, width: busy ? 0.8 : (mutual ? 2.4 : 1.6)};
-  }));
-}
-function applyFilters() {
+// One pass that sets how everything drawn should look right now.
+function restyle() {
   if (!nodes) return;
   const onlyMutual = $("onlyMutual").checked, hideLeaves = $("hideLeaves").checked;
-  edges.update(DATA.edges.map(([, , mutual], id) => ({id, hidden: onlyMutual && !mutual})));
-  nodes.update(N.map((n, i) => {
-    const links = onlyMutual ? n.mutual : new Set(followers[i].concat(following[i])).size;
-    return {id: i, hidden: i !== selected && hideLeaves && links <= 1};
-  }));
+  const route = activeRoute();
+  const lit = new Set(), litEdges = new Set();
+  if (route) {
+    route.forEach((i) => lit.add(i));
+    for (let k = 0; k + 1 < route.length; k++) litEdges.add(edgeId.get(route[k] + "|" + route[k + 1]));
+  } else if (selected !== null) {
+    lit.add(selected); neighbours[selected].forEach((i) => lit.add(i));
+  }
+  const inGroup = !route && selected === null && groupFilter !== null;
+  if (inGroup) groupMembers.get(groupFilter).forEach((i) => lit.add(i));
+  const focused = route || selected !== null || inGroup;
+  const busy = lit.size > 120;
+
+  const nodeUpdates = [];
+  for (const i of drawnNodes) {
+    const item = nodeStyle(i, focused && !lit.has(i));
+    if (route && lit.has(i)) { item.borderWidth = 5; item.color.border = "#ffffff"; }
+    const links = onlyMutual ? N[i].mutual : neighbours[i].length;
+    item.hidden = hideLeaves && links <= 1 && !lit.has(i);
+    nodeUpdates.push(item);
+  }
+  nodes.update(nodeUpdates);
+
+  const edgeUpdates = [];
+  for (const id of drawnEdges) {
+    const [s, t, mutual] = DATA.edges[id];
+    const item = {id, hidden: onlyMutual && !mutual && !litEdges.has(id)};
+    if (route) {
+      if (litEdges.has(id)) { item.color = "#1ed760"; item.width = 4; }
+      else { item.color = EDGE_FADE; item.width = 0.5; }
+    } else if (inGroup) {
+      const inside = lit.has(s) && lit.has(t);
+      item.color = inside ? "rgba(200,206,214,0.45)" : EDGE_FADE; item.width = inside ? (mutual ? 1.8 : 0.9) : 0.5;
+    } else if (selected === null) {
+      item.color = EDGE_DIM; item.width = mutual ? 1.6 : 0.7;
+    } else if (s !== selected && t !== selected) {
+      item.color = EDGE_FADE; item.width = 0.5;
+    } else {
+      // Someone with hundreds of links would otherwise become a solid wall of lines.
+      const alpha = busy ? 0.28 : 0.9;
+      item.color = mutual ? `rgba(30,215,96,${alpha})` : (t === selected ? `rgba(74,168,255,${alpha})` : `rgba(255,209,102,${alpha})`);
+      item.width = busy ? 0.8 : (mutual ? 2.4 : 1.6);
+    }
+    edgeUpdates.push(item);
+  }
+  edges.update(edgeUpdates);
 }
-$("onlyMutual").addEventListener("change", applyFilters);
-$("hideLeaves").addEventListener("change", applyFilters);
+$("onlyMutual").addEventListener("change", restyle);
+$("hideLeaves").addEventListener("change", restyle);
+$("drawLimit").addEventListener("change", () => { closeRoutes(false); selected = null; groupFilter = null; $("groupChip").classList.remove("open"); renderList(); $("detail").classList.remove("open"); markActiveRow(); buildGraph(); });
 $("fit").addEventListener("click", () => network && network.fit({animation: true}));
 $("relayout").addEventListener("click", () => {
   if (!network) return;
   network.setOptions({physics: true});
-  setTimeout(() => network.setOptions({physics: false}), 4000);
+  setTimeout(() => network && network.setOptions({physics: false}), 4000);
 });
 
 // ---- detail panel ---------------------------------------------------------
@@ -358,8 +548,8 @@ function peopleSection(title, ids, emptyText) {
   wrap.append(h);
   if (!ids.length) { const e = document.createElement("div"); e.className = "empty"; e.textContent = emptyText; wrap.append(e); return wrap; }
   const sorted = ids.slice().sort((a, b) => N[b].in - N[a].in || byName(a, b));
-  for (const i of sorted.slice(0, 150)) wrap.append(personRow(i, `${fmt(N[i].in)} followers here`));
-  if (sorted.length > 150) { const e = document.createElement("div"); e.className = "empty"; e.textContent = `and ${fmt(sorted.length - 150)} more`; wrap.append(e); }
+  for (const i of sorted.slice(0, 60)) wrap.append(personRow(i, `${fmt(N[i].in)} followers here`));
+  if (sorted.length > 60) { const e = document.createElement("div"); e.className = "empty"; e.textContent = `and ${fmt(sorted.length - 60)} more`; wrap.append(e); }
   return wrap;
 }
 function showDetail(i) {
@@ -392,25 +582,44 @@ function showDetail(i) {
     cell.append(b, span); grid.append(cell);
   }
 
-  const followingSet = new Set(following[i]);
-  const mutual = followers[i].filter((x) => followingSet.has(x));
+  const mutual = followers[i].filter((x) => followsSet[i].has(x));
   const mutualSet = new Set(mutual);
-  const lists = $("dLists");
-  lists.replaceChildren(
+  const close = closestTo(i);
+  const closeBox = document.createElement("div");
+  const closeTitle = document.createElement("h3"); closeTitle.textContent = "Closest people";
+  closeBox.append(closeTitle);
+  if (!close.length) { const e = document.createElement("div"); e.className = "empty"; e.textContent = "Nobody shares a connection with this person."; closeBox.append(e); }
+  for (const [j, shared] of close) {
+    const linked = followsSet[i].has(j) || followsSet[j].has(i);
+    closeBox.append(personRow(j, `${fmt(shared)} shared ${shared === 1 ? "connection" : "connections"}` + (linked ? "" : " · not linked directly")));
+  }
+  $("dLists").replaceChildren(
+    closeBox,
     peopleSection("Mutual follows", mutual, "No mutual follows in this network."),
     peopleSection("Followed by", followers[i].filter((x) => !mutualSet.has(x)), "No one-way followers in this network."),
     peopleSection("Follows", following[i].filter((x) => !mutualSet.has(x)), "Follows nobody else in this network."),
   );
   $("detail").classList.add("open");
-  document.querySelector(".d-body").scrollTop = 0;
+  document.querySelector("#detail .d-body").scrollTop = 0;
 }
 function select(i, focus) {
+  if (picking !== null) {
+    if (i === picking) return;
+    const from = picking;
+    stopPicking();
+    showRoutes(from, i);
+    return;
+  }
+  closeRoutes(false);
   selected = i;
   showDetail(i);
-  renderList();
-  applyHighlight();
-  applyFilters();
+  markActiveRow();
   if (network) {
+    // Bring the person and the people around them into the picture.
+    const around = neighbours[i].slice().sort((a, b) => neighbours[b].length - neighbours[a].length).slice(0, 400);
+    draw([i], null);
+    draw(around, i);
+    restyle();
     network.selectNodes([i]);
     if (focus) network.focus(i, {scale: Math.max(network.getScale(), 0.9), animation: {duration: 500}});
   }
@@ -419,15 +628,228 @@ function clearSelection() {
   if (selected === null) return;
   selected = null;
   $("detail").classList.remove("open");
-  renderList(); applyHighlight(); applyFilters();
+  markActiveRow(); restyle();
   if (network) network.unselectAll();
 }
 $("close").addEventListener("click", clearSelection);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") clearSelection(); });
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (picking !== null) stopPicking();
+  else if (routes) closeRoutes(true);
+  else clearSelection();
+});
 
+// ---- friend groups and closeness ---------------------------------------------
+// Groups come from community detection: sets of people who are linked to each
+// other much more than to the rest of the network.
+function showGroups() {
+  const box = $("groups"); box.replaceChildren();
+  if (!groupOrder.length) { const e = document.createElement("div"); e.className = "empty"; e.style.padding = "8px"; e.textContent = "No groups yet: nobody here is linked to anybody else."; box.append(e); }
+  for (const g of groupOrder) {
+    const members = groupMembers.get(g);
+    const btn = document.createElement("button");
+    btn.type = "button"; btn.className = "person";
+    const dot = document.createElement("i"); dot.className = "dot"; dot.style.background = colorOf(N[members[0]]); dot.textContent = g + 1;
+    const txt = document.createElement("div"); txt.className = "txt";
+    const name = document.createElement("div"); name.className = "name"; name.textContent = groupLabel(g);
+    const meta = document.createElement("div"); meta.className = "meta";
+    const others = members.slice(1, 3).map((i) => N[i].name).join(", ");
+    meta.textContent = `${fmt(members.length)} people` + (others ? ` · with ${others}` : "");
+    txt.append(name, meta); btn.append(dot, txt);
+    btn.addEventListener("click", () => setGroup(g));
+    box.append(btn);
+  }
+}
+function groupLabel(g) { return `Around ${N[groupMembers.get(g)[0]].name}`; }
+function showTab(groupsTab) {
+  $("tabGroups").classList.toggle("active", groupsTab); $("tabPeople").classList.toggle("active", !groupsTab);
+  $("groups").style.display = groupsTab ? "" : "none";
+  $("people").style.display = groupsTab ? "none" : "";
+  $("listTitle").style.display = groupsTab ? "none" : "";
+  if (groupsTab && !$("groups").childElementCount) showGroups();
+}
+function setGroup(g) {
+  if (picking !== null) stopPicking();
+  closeRoutes(false);
+  selected = null; $("detail").classList.remove("open");
+  groupFilter = g;
+  const members = groupMembers.get(g);
+  $("groupName").textContent = `${groupLabel(g)} · ${fmt(members.length)} people`;
+  $("groupDot").style.background = colorOf(N[members[0]]);
+  $("groupChip").classList.add("open");
+  shown = PAGE; showTab(false); renderList();
+  if (network) {
+    const top = members.slice(0, 300);
+    draw(top, members.find((i) => drawnNodes.has(i)));
+    restyle(); network.unselectAll();
+    network.fit({nodes: top.filter((i) => drawnNodes.has(i)), animation: {duration: 500}});
+  }
+}
+function clearGroup() {
+  groupFilter = null; $("groupChip").classList.remove("open");
+  shown = PAGE; renderList(); restyle();
+}
+$("tabPeople").addEventListener("click", () => showTab(false));
+$("tabGroups").addEventListener("click", () => showTab(true));
+$("groupClear").addEventListener("click", clearGroup);
+
+// The people closest to someone are those who share the most connections
+// with them. A shared connection who knows few people counts for more than
+// one who is linked to everybody.
+function closestTo(i, limit = 8) {
+  const score = new Map(), shared = new Map();
+  for (const u of neighbours[i]) {
+    const degree = neighbours[u].length;
+    if (degree < 2 || degree > 1500) continue;
+    const weight = 1 / Math.log(degree + 1);
+    for (const w of neighbours[u]) {
+      if (w === i) continue;
+      score.set(w, (score.get(w) || 0) + weight);
+      shared.set(w, (shared.get(w) || 0) + 1);
+    }
+  }
+  return Array.from(score.keys())
+    .sort((a, b) => score.get(b) - score.get(a) || byName(a, b))
+    .slice(0, limit).map((j) => [j, shared.get(j)]);
+}
+
+// ---- routes between two people ----------------------------------------------
+let picking = null;      // the person a route starts from, while the user picks the other end
+let routes = null;       // {from, to, list, shortest, active}
+const MAX_ROUTES = 12, WORK_LIMIT = 400000;
+
+function activeRoute() { return routes && routes.list.length ? routes.list[routes.active] : null; }
+
+function distancesTo(target, adjacency) {
+  const dist = new Int32Array(N.length).fill(-1);
+  dist[target] = 0;
+  const queue = [target];
+  for (let head = 0; head < queue.length; head++) {
+    const u = queue[head];
+    for (const v of adjacency[u]) if (dist[v] < 0) { dist[v] = dist[u] + 1; queue.push(v); }
+  }
+  return dist;
+}
+// All shortest routes first, then routes one and two steps longer, each
+// passing through nobody twice. Distances to the target prune dead ends.
+function findRoutes(from, to, directed) {
+  const forward = directed ? following : neighbours;
+  const backward = directed ? followers : neighbours;
+  const dist = distancesTo(to, backward);
+  if (dist[from] < 0) return {shortest: -1, list: []};
+  const shortest = dist[from], list = [];
+  let work = 0;
+  for (let extra = 0; extra <= 2 && list.length < MAX_ROUTES && work < WORK_LIMIT; extra++) {
+    const length = shortest + extra;
+    const path = [from], used = new Set([from]);
+    const walk = (u) => {
+      if (list.length >= MAX_ROUTES || ++work > WORK_LIMIT) return;
+      if (u === to) { if (path.length - 1 === length) list.push(path.slice()); return; }
+      const options = forward[u].filter((v) => !used.has(v) && dist[v] >= 0 && path.length + dist[v] <= length);
+      options.sort((a, b) => dist[a] - dist[b] || N[b].in - N[a].in);
+      for (const v of options) { used.add(v); path.push(v); walk(v); path.pop(); used.delete(v); }
+    };
+    walk(from);
+    if (extra === 0 && list.length >= 6) break;
+  }
+  return {shortest, list};
+}
+function linkText(a, b) {
+  const ab = followsSet[a].has(b), ba = followsSet[b].has(a);
+  return ab && ba ? "they follow each other" : ab ? "follows" : "is followed by";
+}
+function routeCard(route, k) {
+  const card = document.createElement("button");
+  card.type = "button"; card.className = "route" + (k === routes.active ? " active" : "");
+  const title = document.createElement("div"); title.className = "r-title";
+  const steps = route.length - 1;
+  title.textContent = `Route ${k + 1} · ${steps} ${steps === 1 ? "step" : "steps"}`;
+  card.append(title);
+  route.forEach((i, pos) => {
+    const step = document.createElement("div"); step.className = "step";
+    const name = document.createElement("span"); name.textContent = N[i].name;
+    step.append(avatarImg(N[i]), name);
+    card.append(step);
+    if (pos + 1 < route.length) {
+      const link = document.createElement("div"); link.className = "link";
+      link.textContent = linkText(i, route[pos + 1]);
+      card.append(link);
+    }
+  });
+  card.addEventListener("click", () => { routes.active = k; renderRoutes(); drawRoute(); });
+  return card;
+}
+function renderRoutes() {
+  const {from, to, list, shortest} = routes;
+  $("pTitle").textContent = `${N[from].name} → ${N[to].name}`;
+  const box = $("pRoutes"); box.replaceChildren();
+  if (!list.length) {
+    $("pSummary").textContent = "No route between them in this network.";
+    const e = document.createElement("div"); e.className = "empty";
+    e.textContent = $("pDirected").checked
+      ? "Nobody's follows lead from one to the other. Untick the box above to use links in either direction."
+      : "They are in separate parts of the network. Closed profiles hide their lists, so a real link may simply not be visible.";
+    box.append(e);
+    return;
+  }
+  const same = list.filter((r) => r.length - 1 === shortest).length;
+  const longer = list.length - same;
+  $("pSummary").textContent =
+    `Shortest route: ${shortest} ${shortest === 1 ? "step" : "steps"}. ` +
+    `${same}${list.length >= MAX_ROUTES ? "+" : ""} ${same === 1 ? "route" : "routes"} of that length` +
+    (longer ? `, ${longer} longer ${longer === 1 ? "one" : "ones"} shown.` : ".");
+  list.forEach((route, k) => box.append(routeCard(route, k)));
+}
+function drawRoute() {
+  const route = activeRoute();
+  if (network && route) {
+    // Place each missing person next to the previous one on the route.
+    route.forEach((i, pos) => draw([i], pos ? route[pos - 1] : null));
+    network.unselectAll();
+  }
+  restyle();
+  if (network && route) network.fit({nodes: route, animation: {duration: 500}});
+}
+function showRoutes(from, to) {
+  const found = findRoutes(from, to, $("pDirected").checked);
+  routes = {from, to, list: found.list, shortest: found.shortest, active: 0};
+  selected = null;
+  $("detail").classList.remove("open");
+  $("paths").classList.add("open");
+  document.querySelector("#paths .d-body").scrollTop = 0;
+  renderRoutes(); markActiveRow(); drawRoute();
+}
+function closeRoutes(redraw) {
+  if (!routes) return;
+  routes = null;
+  $("paths").classList.remove("open");
+  if (redraw) restyle();
+}
+function startPicking(from) {
+  picking = from;
+  closeRoutes(false);
+  $("detail").classList.remove("open");
+  $("bannerText").textContent = `Route from ${N[from].name}: now click the person to reach, in the graph or in the list.`;
+  $("banner").classList.add("open");
+  $("search").focus();
+}
+function stopPicking() {
+  picking = null;
+  $("banner").classList.remove("open");
+}
+$("findPath").addEventListener("click", () => { if (selected !== null) startPicking(selected); });
+$("bannerCancel").addEventListener("click", stopPicking);
+$("closePaths").addEventListener("click", () => closeRoutes(true));
+$("pDirected").addEventListener("change", () => routes && showRoutes(routes.from, routes.to));
+$("pSwap").addEventListener("click", () => routes && showRoutes(routes.to, routes.from));
+$("pAgain").addEventListener("click", () => routes && startPicking(routes.from));
+
+// ---- start ----------------------------------------------------------------
+if (N.length <= 1500) $("drawLimit").value = "all";
+if (N.length <= 500) $("drawLimit").style.display = "none";
 renderList();
 if (N.length) buildGraph();
-else { $("loadingText").textContent = "No people stored yet. Run a crawl first."; document.querySelector(".bar").remove(); }
+else { $("loadingText").textContent = "No people stored yet. Run a crawl first."; document.querySelector(".bar").style.display = "none"; }
 </script>
 </body>
 </html>
