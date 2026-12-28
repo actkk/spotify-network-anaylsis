@@ -115,6 +115,9 @@
   .who button { background: none; border: none; color: var(--muted); cursor: pointer; padding: 0 4px; }
   #empty { position: absolute; inset: 0; display: none; place-items: center; text-align: center; color: var(--muted); z-index: 1; pointer-events: none; }
   #empty.open { display: grid; }
+  #dGaps { border: 1px solid var(--warn); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; font-size: 12px; line-height: 1.45; color: var(--muted); }
+  #dGaps b { color: var(--warn); display: block; margin-bottom: 2px; }
+  #dGaps div + div { margin-top: 6px; }
   #empty div { max-width: 420px; line-height: 1.6; }
   #empty b { color: var(--text); display: block; font-size: 16px; margin-bottom: 6px; }
   #banner button { background: none; border: none; color: var(--muted); cursor: pointer; margin-left: 8px; }
@@ -205,6 +208,7 @@
       <button class="btn wide" id="onlyFocus" type="button" style="display:none">Show only this person</button>
       <div class="badges" id="dBadges"></div>
       <div class="sub" style="margin-bottom:10px">Lines: <span style="color:#4aa8ff">blue</span> follows this person, <span style="color:#ffd166">yellow</span> is followed by them, <span style="color:#1ed760">green</span> is mutual.</div>
+      <div id="dGaps" style="display:none"></div>
       <div class="grid" id="dGrid"></div>
       <div id="dLists"></div>
     </div>
@@ -702,13 +706,31 @@ function showDetail(i) {
   if (n.group >= 0) { const b = document.createElement("span"); b.className = "badge"; b.textContent = `Group ${n.group + 1}`; b.style.color = colorOf(n); badges.append(b); }
   if (n.bot) badge("Looks like a bot: " + n.botWhy, true);
   if (n.private) badge("Private profile", true);
-  if (n.tooLarge) badge("Follower list too large to read in full", true);
-  else if (!n.listRead && !n.private) badge("Follower list not read yet", false);
+  // Say plainly when the lists below are not the whole story.
+  const followersWhole = n.listRead && !n.tooLarge && !n.private;
+  const gaps = [];
+  if (n.private) gaps.push("This profile is closed, so Spotify hides its followers and following. Only links seen on other people's lists are shown.");
+  else if (n.tooLarge) gaps.push("This profile has too many followers to read in full. Only followers who were already in the network are shown.");
+  else if (!n.listRead) gaps.push(n.bot
+    ? "Bot-like profiles are skipped, so this follower list was not opened. Only links seen on other people's lists are shown."
+    : "This person's follower list was not opened (they are at the edge of the crawl). The followers shown are only the ones seen on other people's lists; there may be many more.");
+  if (!n.followingRead && !n.private) gaps.push("Their following list was not read. Spotify shows it only when signed in, and the crawl reads it only for the starting person and their direct friends unless run with --following all.");
+  if (followersWhole && n.followers === null) gaps.push("Follower list read in full. Spotify's own totals were not recorded (crawl with --counts to get them).");
+  const warn = $("dGaps");
+  warn.replaceChildren();
+  warn.style.display = gaps.length ? "" : "none";
+  if (gaps.length) {
+    const head = document.createElement("b");
+    head.textContent = followersWhole && n.followingRead ? "Note" : "Not everything is shown";
+    warn.append(head);
+    for (const text of gaps) { const line = document.createElement("div"); line.textContent = text; warn.append(line); }
+  }
 
   const grid = $("dGrid"); grid.replaceChildren();
   for (const [value, label] of [
     [fmt(n.followers), "followers on Spotify"], [fmt(n.following), "following on Spotify"],
-    [fmt(n.in), "followers in this network"], [fmt(n.out), "follows in this network"],
+    [fmt(n.in) + (followersWhole ? "" : "+"), followersWhole ? "followers in this network" : "followers in this network, at least"],
+    [fmt(n.out) + (n.followingRead ? "" : "+"), n.followingRead ? "follows in this network" : "follows in this network, at least"],
     [fmt(n.mutual), "mutual follows"], [fmt(n.triangles), "triangles"],
     [`#${fmt(n.rank)} of ${fmt(N.length)}`, "influence rank"],
   ]) {

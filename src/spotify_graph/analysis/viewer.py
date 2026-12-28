@@ -49,6 +49,7 @@ def build_payload(
                 "private": bool(attrs.get("is_private")),
                 "listRead": bool(attrs.get("followers_fetched")),
                 "tooLarge": bool(attrs.get("followers_oversized")),
+                "followingRead": bool(attrs.get("following_fetched")),
                 "in": stats["followers_in_graph"],
                 "out": stats["following_in_graph"],
                 "mutual": stats["mutual"],
