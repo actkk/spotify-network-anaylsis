@@ -2,7 +2,7 @@
 
 Maps who follows whom on Spotify and lets you explore the result as an interactive graph with everybody's picture and name.
 
-A browser (Selenium + Chrome) reads public profile pages, the people and follow links are stored once each in local JSON files, and NetworkX powers the analysis.
+A browser (Selenium + Chrome) reads public profile pages, the people and follow links are stored once each in a local SQLite database, and NetworkX powers the analysis.
 
 ## Features
 - **No login needed** for public profiles, so no password or session has to be stored at all.
@@ -52,16 +52,25 @@ The session is saved to `data/cookies.json`, readable only by your user. Signing
 ## Exploring the result
 ```bash
 spotify-graph visualize --open     # data/graph.html
+spotify-graph route "Ann" "Bob"     # how Ann reaches Bob: shortest route and other ways
+spotify-graph closest "Ann"        # who shares the most connections with Ann
+spotify-graph groups               # friend groups
 spotify-graph stats                # size, groups, best-connected people
 spotify-graph analyze-loops        # triangles, full list in data/loops.txt
 spotify-graph export-graph         # data/graph.graphml for Gephi or Cytoscape
 ```
-The graph view is a single HTML file. Circle size shows how many people in the network follow someone, colour shows the group they belong to, and a thick two-way line is a mutual follow. Click a person to see their counts and who they follow. The page needs an internet connection to load the pictures and the drawing library (vis-network, pinned by integrity hash).
+The graph view is a single HTML file. Circle size shows how many people in the network follow someone, colour shows the group they belong to, and a thick two-way line is a mutual follow. Click a person to see their counts and who they follow. With a large network only the best-connected people are drawn at first (the "Draw" menu changes how many); anyone you search for or click is added with their links.
+
+- **Routes.** Click a person, choose "Find a route from this person", then click or search the person to reach. The page lists every shortest route and some longer ones; click a route to highlight it. "Only along follows" keeps routes where each person follows the next.
+- **Friend groups.** The "Friend groups" tab lists groups of people who are linked to each other more than to everyone else. Click one to see only that group.
+- **Closest people.** A person's panel lists who shares the most connections with them, including people they are not linked to yet.
+
+People can be named by profile link, id or part of their name in the `route` and `closest` commands. The page needs an internet connection to load the pictures and the drawing library (vis-network, pinned by integrity hash).
 
 ## Where data lives
 | Path | Content |
 | --- | --- |
-| `data/master/` | All people (`profiles.json`) and follow links (`edges.json`) |
+| `data/graph.db` | All people and follow links, in one SQLite database. Data from older versions in `data/master/*.json` is imported the first time and then left alone as a backup |
 | `data/results/<time>_<name>/` | What one crawl touched |
 | `data/archive/<time>/` | Copy of the master files after each crawl |
 | `data/cookies.json` | Saved session, only if you signed in |

@@ -7,13 +7,13 @@ import networkx as nx
 
 from spotify_graph.logging import get_logger
 from spotify_graph.models import Profile, Relationship
-from spotify_graph.storage.json_store import JsonGraphStore
+from spotify_graph.storage.sqlite_store import SqliteGraphStore
 
 LOGGER = get_logger(__name__)
 
 
-def load_state(store: JsonGraphStore | None = None) -> Tuple[Dict[str, Profile], List[Relationship]]:
-    repo_store = store or JsonGraphStore()
+def load_state(store=None) -> Tuple[Dict[str, Profile], List[Relationship]]:
+    repo_store = store or SqliteGraphStore()
     profiles = repo_store.load_profiles()
     edges = repo_store.load_edges()
     LOGGER.info("Loaded %d profiles and %d edges", len(profiles), len(edges))
@@ -22,7 +22,7 @@ def load_state(store: JsonGraphStore | None = None) -> Tuple[Dict[str, Profile],
 
 def build_display_graph(
     *,
-    store: JsonGraphStore | None = None,
+    store=None,
     include_private: bool = True,
 ) -> nx.DiGraph:
     """Directed graph where an edge ``a -> b`` means ``a`` follows ``b``."""

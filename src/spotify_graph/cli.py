@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 import webbrowser
 from datetime import datetime
@@ -12,6 +13,7 @@ import typer
 from spotify_graph.analysis.graph_builder import build_display_graph, export_graphml
 from spotify_graph.analysis.loops import find_triangles
 from spotify_graph.analysis.metrics import compute_metrics, top_people
+from spotify_graph.analysis.paths import PersonNotFound, closest_people, find_person, find_routes, friend_groups, step_kind
 from spotify_graph.analysis.viewer import write_viewer
 from spotify_graph.config import PROJECT_ROOT, Settings, get_settings
 from spotify_graph.crawlers.auth import SpotifyWebAuthenticator
@@ -24,7 +26,8 @@ from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn
 
 from spotify_graph.logging import configure_logging, console, get_logger
 from spotify_graph.models.profile import utcnow
-from spotify_graph.storage.json_store import JsonGraphStore, StoreError, write_json_atomic
+from spotify_graph.storage.json_store import StoreError, write_json_atomic
+from spotify_graph.storage.sqlite_store import SqliteGraphStore
 from spotify_graph.storage.repository import GraphRepository
 from spotify_graph.storage.run_recorder import RunRecorder
 
@@ -197,7 +200,7 @@ def scrape(
     base = root_url(settings.spotify_base_url)
 
     try:
-        repository = GraphRepository(store=JsonGraphStore())
+        repository = GraphRepository(store=SqliteGraphStore())
     except StoreError as exc:
         raise _fail(str(exc))
 
@@ -418,6 +421,97 @@ def analyze_loops(
         typer.echo(" -> ".join(trio))
     if len(triangles) > show:
         typer.echo(f"... and {len(triangles) - show} more in the file")
+
+
+def _name(graph, node: str) -> str:
+    return str(graph.nodes[node].get("label", node))
+
+
+def _pick(graph, query: str) -> str:
+    try:
+        return find_person(graph, query)
+    except PersonNotFound as exc:
+        if exc.candidates:
+            console.print(f"More than one person matches [bold]{query}[/bold]. Use the id of the one you mean:", markup=True)
+            for node in exc.candidates:
+                console.print(f"  {_name(graph, node)}  ({node})", markup=False, highlight=False)
+        else:
+            console.print(f"Nobody in the saved network matches '{query}'.", markup=False)
+        raise typer.Exit(code=1)
+
+
+_ARROWS = {"mutual": "<->", "follows": "->", "followed by": "<-"}
+
+
+@app.command()
+def route(
+    start: str = typer.Argument(..., help="Name, id or profile link of the person to start from."),
+    end: str = typer.Argument(..., help="Name, id or profile link of the person to reach."),
+    along_follows: bool = typer.Option(False, "--along-follows", help="Every step must be 'follows' in the direction of travel."),
+    extra: int = typer.Option(1, "--extra", min=0, max=3, help="Also list routes up to this many steps longer than the shortest."),
+    limit: int = typer.Option(10, "--limit", min=1, max=200, help="How many routes to list."),
+) -> None:
+    """Find how one person is connected to another: the shortest route and other ways."""
+    configure_logging(logging.WARNING)
+    graph = build_display_graph()
+    a, b = _pick(graph, start), _pick(graph, end)
+    routes = find_routes(graph, a, b, along_follows=along_follows, extra_steps=extra, limit=limit)
+    if not routes:
+        console.print(f"No route from {_name(graph, a)} to {_name(graph, b)} in the saved network.", markup=False)
+        raise typer.Exit(code=1)
+    shortest = len(routes[0]) - 1
+    console.print(f"Shortest route: {shortest} step(s).  -> follows, <- is followed by, <-> both", markup=False)
+    for index, path in enumerate(routes, 1):
+        parts = [_name(graph, path[0])]
+        for x, y in zip(path, path[1:]):
+            parts.append(_ARROWS[step_kind(graph, x, y)])
+            parts.append(_name(graph, y))
+        console.print(f"{index:>3}. ({len(path) - 1}) " + " ".join(parts), markup=False, highlight=False)
+    if len(routes) >= limit:
+        console.print(f"Stopped at {limit} routes; --limit lists more.", markup=False)
+
+
+@app.command()
+def groups(
+    min_size: int = typer.Option(4, "--min-size", min=2, help="Leave out groups smaller than this."),
+    show: int = typer.Option(8, "--show", min=1, help="How many members to name for each group."),
+) -> None:
+    """List friend groups: people linked to each other more than to everyone else."""
+    configure_logging(logging.WARNING)
+    graph = build_display_graph()
+    found = friend_groups(graph, min_size=min_size)
+    if not found:
+        console.print("No groups yet. Crawl more profiles first.")
+        return
+    for index, group in enumerate(found, 1):
+        members = group["members"]
+        names = ", ".join(_name(graph, n) for n in members[:show])
+        more = f" and {len(members) - show} more" if len(members) > show else ""
+        console.print(
+            f"{index:>3}. Around {_name(graph, members[0])}: {group['size']} people, "
+            f"{group['links_inside']} links inside ({group['mutual_inside']} mutual)",
+            markup=False, highlight=False,
+        )
+        console.print(f"     {names}{more}", markup=False, highlight=False)
+
+
+@app.command()
+def closest(
+    person: str = typer.Argument(..., help="Name, id or profile link."),
+    limit: int = typer.Option(15, "--limit", min=1, max=200),
+) -> None:
+    """List the people who share the most connections with someone."""
+    configure_logging(logging.WARNING)
+    graph = build_display_graph()
+    node = _pick(graph, person)
+    ranked = closest_people(graph, node, limit=limit)
+    if not ranked:
+        console.print(f"{_name(graph, node)} shares no connections with anyone in the saved network.", markup=False)
+        return
+    console.print(f"Closest to {_name(graph, node)}:", markup=False)
+    for other, score, shared, linked in ranked:
+        note = "already linked" if linked else "not linked yet"
+        console.print(f"  {_name(graph, other)}: {shared} shared connection(s), {note}", markup=False, highlight=False)
 
 
 def main() -> None:
