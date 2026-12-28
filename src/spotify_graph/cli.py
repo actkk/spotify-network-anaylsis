@@ -180,6 +180,7 @@ def scrape(
     cookie_file: Path = typer.Option(DEFAULT_COOKIE_FILE, help="Session cookie file used with --login."),
     refresh: bool = typer.Option(False, help="Re-read profiles even when they are already stored."),
     max_profiles: Optional[int] = typer.Option(None, min=1, help="Stop after opening this many profiles."),
+    following: str = typer.Option("friends", help="With --login, whose \"following\" lists to read: none, root (only the starting profile), friends (also everybody directly linked to it) or all. These pages count against your account's limit, so 'all' is slow."),
     counts: bool = typer.Option(False, "--counts/--no-counts", help="Also open every profile page to record Spotify's follower counts. One extra page per person, so slower."),
 ) -> None:
     """Crawl follower lists breadth-first and store everybody exactly once."""
@@ -203,20 +204,37 @@ def scrape(
     if use_login:
         ensure_session(settings, cookie_path=cookie_path, manual_login=manual_login, headless=headless)
 
+    if following not in SpotifyGraphCrawler.FOLLOWING_MODES:
+        raise typer.BadParameter("--following must be one of: " + ", ".join(SpotifyGraphCrawler.FOLLOWING_MODES))
+
     def new_scraper() -> ProfilePageScraper:
         driver = build_chrome_driver(headless=headless, settings=settings)
-        if use_login:
-            load_cookies(driver, cookie_path, base_domain=base)
-        return ProfilePageScraper(driver, settings=settings, require_login=use_login)
+        return ProfilePageScraper(driver, settings=settings)
+
+    def new_signed_scraper() -> ProfilePageScraper:
+        driver = build_chrome_driver(headless=headless, settings=settings)
+        load_cookies(driver, cookie_path, base_domain=base)
+        return ProfilePageScraper(driver, settings=settings, require_login=True)
 
     run_timestamp = utcnow()
     run_recorder = RunRecorder()
     pool = ScraperPool(new_scraper, settings.crawl_workers)
-    crawler = SpotifyGraphCrawler(pool, repository=repository, settings=settings, run_recorder=run_recorder)
-    crawler.signed_in = use_login
+    # One signed-in session is plenty: it only reads the starting profile
+    # and the "following" lists, and Spotify limits accounts tightly.
+    signed_pool = ScraperPool(new_signed_scraper, 1) if use_login else None
+    crawler = SpotifyGraphCrawler(
+        pool,
+        signed_scrapers=signed_pool,
+        following=following,
+        repository=repository,
+        settings=settings,
+        run_recorder=run_recorder,
+    )
     typer.secho(
         f"Crawling '{root_id}' to depth {depth} with {settings.crawl_workers} browser sessions"
-        f"{' (signed in)' if use_login else ' (not signed in)'}.",
+        ""
+        + (" (signed in for your own profile and following lists, signed out for everybody else)."
+           if use_login else " (not signed in)."),
         fg=typer.colors.GREEN,
     )
 
@@ -261,6 +279,8 @@ def scrape(
         stats = None
     finally:
         pool.close()
+        if signed_pool:
+            signed_pool.close()
 
     if interrupted:
         typer.secho("Stopped. Progress so far was saved; run the same command to continue.", fg=typer.colors.YELLOW)

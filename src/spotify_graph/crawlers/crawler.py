@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import queue
+from contextlib import contextmanager
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from spotify_graph.config import Settings, get_settings
 from spotify_graph.ids import canonical_profile_id, profile_url
@@ -177,12 +178,23 @@ class SpotifyGraphCrawler:
     Each depth level is fetched by several browser sessions in parallel.
     Results are merged on the calling thread only, so stored data is never
     touched concurrently, and every profile is opened at most once per run.
+
+    With ``signed_scrapers`` the crawl is a hybrid. Spotify limits a
+    signed-in account far more tightly than anonymous visitors, and other
+    people's public lists look the same either way. So the signed-in session
+    is used only where it shows more: the starting profile itself (a closed
+    profile is visible to its owner alone) and "following" lists, which
+    signed-out visitors never see. Everything else is read signed out.
     """
+
+    FOLLOWING_MODES = ("none", "root", "friends", "all")
 
     def __init__(
         self,
         scrapers: "ScraperPool | ProfilePageScraper | Sequence[ProfilePageScraper]",
         *,
+        signed_scrapers: "ScraperPool | ProfilePageScraper | Sequence[ProfilePageScraper] | None" = None,
+        following: str = "friends",
         repository: Optional[GraphRepository] = None,
         settings: Optional[Settings] = None,
         run_recorder: Optional[RunRecorder] = None,
@@ -190,16 +202,47 @@ class SpotifyGraphCrawler:
         self.settings = settings or get_settings()
         self.repository = repository or GraphRepository()
         self.run_recorder = run_recorder
+        if following not in self.FOLLOWING_MODES:
+            raise ValueError(f"following must be one of {self.FOLLOWING_MODES}")
+        self.following = following
         self.throttle = Throttle(self.settings.request_delay_seconds)
-        self.signed_in = False
+        # The signed-in account is limited much harder, so it starts slower.
+        delay = self.settings.request_delay_seconds
+        self.signed_throttle = Throttle(max(3.0, delay) if delay else 0.0)
         # Called on the main thread as (depth, done, total) after every profile.
         self.on_progress: Optional[Callable[[int, int, int], None]] = None
+        self.pool = self._as_pool(scrapers)
+        self.signed_pool = self._as_pool(signed_scrapers) if signed_scrapers is not None else None
+
+    @staticmethod
+    def _as_pool(scrapers) -> ScraperPool:
         if isinstance(scrapers, ScraperPool):
-            self.pool = scrapers
-        else:
-            items = list(scrapers) if isinstance(scrapers, (list, tuple)) else [scrapers]
-            pending = list(items)
-            self.pool = ScraperPool(pending.pop, len(items))
+            return scrapers
+        items = list(scrapers) if isinstance(scrapers, (list, tuple)) else [scrapers]
+        pending = list(items)
+        return ScraperPool(pending.pop, len(items))
+
+    @property
+    def signed_in(self) -> bool:
+        return self.signed_pool is not None
+
+    def _plan(self, profile_id: str, depth: int, is_root: bool, refresh: bool) -> Tuple[bool, bool]:
+        """Decide which of a profile's lists still have to be read."""
+        cached = self.repository.find_profile(profile_id)
+        wants_following = self.signed_in and (
+            self.following == "all"
+            or (self.following == "friends" and depth <= 1)
+            or (self.following == "root" and is_root)
+        )
+        if cached is None or refresh:
+            return True, wants_following
+        # The profile asked for is read even if it was skipped for its size,
+        # and read again signed in if it was only ever seen signed out.
+        skipped_root = is_root and cached.followers_oversized and not cached.followers_fetched
+        owner_view_missing = is_root and self.signed_in and not cached.read_signed_in
+        need_followers = not cached.followers_fetch_attempted or skipped_root or owner_view_missing
+        need_following = wants_following and not cached.following_fetched
+        return need_followers, need_following
 
     # ------------------------------------------------------------------
 
@@ -219,6 +262,8 @@ class SpotifyGraphCrawler:
         stats = CrawlStats()
         started = time.monotonic()
         LOGGER.info("Starting crawl at %s (depth=%d, workers=%d)", root_id, depth_limit, self.pool.size)
+        if self.signed_pool and hasattr(self.signed_throttle, "on_pause") and self.signed_throttle.on_pause is None:
+            self.signed_throttle.on_pause = self.throttle.on_pause
 
         seen = {root_id}
         level = [root_id]
@@ -228,29 +273,16 @@ class SpotifyGraphCrawler:
                 for depth in range(depth_limit + 1):
                     if not level:
                         break
-                    neighbours: Dict[str, List[str]] = {}
-                    to_fetch: List[str] = []
+                    to_fetch: List[Tuple[str, bool, bool]] = []
                     for profile_id in level:
-                        cached = self.repository.find_profile(profile_id)
-                        # A profile skipped earlier for its size is still read
-                        # when it is the one explicitly asked for.
-                        skipped_root = bool(
-                            cached and profile_id == root_id
-                            and cached.followers_oversized and not cached.followers_fetched
-                        )
-                        # Closed profiles show their lists only to signed-in
-                        # visitors, so a signed-out read is repeated once.
-                        needs_signed_in_read = bool(cached and self.signed_in and not cached.read_signed_in)
-                        if (
-                            cached and cached.followers_fetch_attempted
-                            and not refresh and not skipped_root and not needs_signed_in_read
-                        ):
+                        need_followers, need_following = self._plan(profile_id, depth, profile_id == root_id, refresh)
+                        if need_followers or need_following:
+                            to_fetch.append((profile_id, need_followers, need_following))
+                        else:
                             stats.from_cache += 1
+                            cached = self.repository.profiles[profile_id]
                             cached.last_seen_at = utcnow()
                             self._record_cached(cached)
-                            neighbours[profile_id] = self.repository.get_neighbour_ids(profile_id)
-                        else:
-                            to_fetch.append(profile_id)
 
                     if max_profiles is not None:
                         room = max(0, max_profiles - stats.visited)
@@ -263,14 +295,17 @@ class SpotifyGraphCrawler:
                         depth, len(level), len(to_fetch), len(level) - len(to_fetch),
                     )
                     futures = {
-                        executor.submit(self._fetch_with_pool, pid, pid == root_id, with_counts): pid
-                        for pid in to_fetch
+                        executor.submit(
+                            self.fetch_profile, pid,
+                            is_root=pid == root_id, need_followers=nf, need_following=ng, with_counts=with_counts,
+                        ): (pid, nf)
+                        for pid, nf, ng in to_fetch
                     }
                     opened = 0
                     self._progress(depth, 0, len(to_fetch))
                     try:
                         for future in as_completed(futures):
-                            profile_id = futures[future]
+                            profile_id, wanted_followers = futures[future]
                             stats.visited += 1
                             opened += 1
                             self._progress(depth, opened, len(to_fetch))
@@ -282,8 +317,8 @@ class SpotifyGraphCrawler:
                                 stats.failed += 1
                                 LOGGER.warning("Could not read %s: %s", profile_id, exc)
                                 continue
-                            neighbours[profile_id] = self._apply(result, stats)
-                            if not result.profile.followers_fetch_attempted:
+                            self._apply(result, stats)
+                            if wanted_followers and not result.profile.followers_fetch_attempted:
                                 stats.incomplete += 1
                             unsaved += 1
                             if unsaved >= self.settings.save_every:
@@ -298,7 +333,7 @@ class SpotifyGraphCrawler:
                         break
                     next_level: List[str] = []
                     for profile_id in level:
-                        for neighbour_id in neighbours.get(profile_id, ()):
+                        for neighbour_id in self.repository.get_neighbour_ids(profile_id):
                             if neighbour_id not in seen:
                                 seen.add(neighbour_id)
                                 next_level.append(neighbour_id)
@@ -306,8 +341,8 @@ class SpotifyGraphCrawler:
         finally:
             # Progress survives Ctrl+C, a crash or an expired session.
             self.repository.persist()
-            stats.rate_limit_pauses = self.throttle.pauses
-            stats.paused_seconds = self.throttle.paused_seconds
+            stats.rate_limit_pauses = self.throttle.pauses + self.signed_throttle.pauses
+            stats.paused_seconds = self.throttle.paused_seconds + self.signed_throttle.paused_seconds
             stats.seconds = time.monotonic() - started
         return stats
 
@@ -321,95 +356,99 @@ class SpotifyGraphCrawler:
         if self.on_progress:
             self.on_progress(depth, done, total)
 
-    def _fetch_with_pool(self, profile_id: str, is_root: bool, with_counts: bool = False) -> FetchResult:
-        scraper = self.pool.acquire()
+    @contextmanager
+    def _session(self, signed: bool) -> Iterator[Tuple[ProfilePageScraper, Throttle]]:
+        """Borrow a browser session together with the brake that paces it."""
+        pool, throttle = (self.signed_pool, self.signed_throttle) if signed else (self.pool, self.throttle)
+        scraper = pool.acquire()
         try:
             if hasattr(scraper, "before_load"):
-                scraper.before_load = self.throttle.pace
-            return self.fetch_profile(scraper, profile_id, is_root=is_root, with_counts=with_counts)
+                scraper.before_load = throttle.pace
+            yield scraper, throttle
         finally:
-            self.pool.release(scraper)
+            pool.release(scraper)
 
-    def _call(self, func: Callable, *args, **kwargs):
+    def _call(self, throttle: Throttle, func: Callable, *args, **kwargs):
         """Run one page read; when Spotify says "slow down", wait and repeat
         only that page rather than the whole profile."""
         for attempt in range(self.RATE_LIMIT_RETRIES + 1):
             try:
                 value = func(*args, **kwargs)
             except RateLimited:
-                self.throttle.hit()
+                throttle.hit()
                 if attempt == self.RATE_LIMIT_RETRIES:
                     raise
                 continue
-            self.throttle.ok()
+            throttle.ok()
             return value
         raise AssertionError("unreachable")
 
     def fetch_profile(
         self,
-        scraper: ProfilePageScraper,
         profile_id: str,
         *,
         is_root: bool = False,
+        need_followers: bool = True,
+        need_following: bool = False,
         with_counts: bool = False,
     ) -> FetchResult:
-        """Read one person's lists.
+        """Read the lists of one person that are still missing.
 
         Only the starting profile's own page is opened by default. Everybody
         else is already known by name and picture from the list they were
         found in, so going straight to their lists saves a page per person.
         """
-        signed_in = bool(getattr(scraper, "require_login", False))
-        if is_root or with_counts:
-            profile = self._call(scraper.fetch_profile_overview, profile_id)
-        else:
-            profile = Profile(
-                id=profile_id,
-                profile_url=profile_url(self.settings.spotify_base_url, profile_id),
-            )
-        profile.last_seen_at = utcnow()
-        profile.read_signed_in = signed_in
-
-        if profile.is_private:
-            profile.followers_fetch_attempted = True
-            return FetchResult(profile)
-
-        limit = self.settings.follower_list_limit
+        profile = Profile(id=profile_id, profile_url=profile_url(self.settings.spotify_base_url, profile_id))
         result = FetchResult(profile)
+        limit = self.settings.follower_list_limit
+        # Only the owner sees a closed profile, so the starting profile is
+        # read signed in. Everybody else's public lists are read signed out.
+        owner_view = is_root and self.signed_in
 
-        # Followers. The profile asked for is always read; a known-huge list
-        # of anybody else is not even opened.
-        if profile.followers == 0:
-            profile.followers_fetch_attempted = profile.followers_fetched = True
-            profile.followers_collected = 0
-        elif not is_root and limit and profile.followers is not None and profile.followers >= limit:
-            profile.followers_fetch_attempted = profile.followers_oversized = True
-        else:
-            listing = self._call(
-                scraper.fetch_connections, profile_id, "followers", expected_count=profile.followers
-            )
-            if listing.status == "unavailable":
-                # Leave the flags unset so the next run tries this profile again.
-                LOGGER.warning("Follower list for %s did not load; it will be retried next run", profile_id)
+        if need_followers:
+            with self._session(owner_view) as (scraper, throttle):
+                if is_root or with_counts:
+                    profile = result.profile = self._call(throttle, scraper.fetch_profile_overview, profile_id)
+                profile.read_signed_in = owner_view
+                if profile.is_private:
+                    profile.followers_fetch_attempted = True
+                elif profile.followers == 0:
+                    profile.followers_fetch_attempted = profile.followers_fetched = True
+                    profile.followers_collected = 0
+                elif not is_root and limit and profile.followers is not None and profile.followers >= limit:
+                    # A known-huge list of somebody else is not even opened.
+                    profile.followers_fetch_attempted = profile.followers_oversized = True
+                else:
+                    listing = self._call(
+                        throttle, scraper.fetch_connections, profile_id, "followers",
+                        expected_count=profile.followers,
+                    )
+                    if listing.status == "unavailable":
+                        # Leave the flags unset so the next run tries again.
+                        LOGGER.warning("Follower list for %s did not load; it will be retried next run", profile_id)
+                    else:
+                        profile.followers_fetch_attempted = profile.followers_fetched = True
+                        profile.followers_collected = len(listing.profiles)
+                        profile.followers_oversized = listing.truncated
+                        result.followers = listing.profiles
+                        if not is_root and limit and len(listing.profiles) >= limit:
+                            profile.followers_oversized = True
+                            result.followers_known_only = True
+
+        if need_following and self.signed_in and not profile.is_private:
+            if profile.following == 0 or (
+                not is_root and profile.following is not None and profile.following >= FOLLOWER_PAGE_CAP
+            ):
+                profile.following_fetched = True
             else:
-                profile.followers_fetch_attempted = profile.followers_fetched = True
-                profile.followers_collected = len(listing.profiles)
-                profile.followers_oversized = listing.truncated
-                result.followers = listing.profiles
-                if not is_root and limit and len(listing.profiles) >= limit:
-                    profile.followers_oversized = True
-                    result.followers_known_only = True
-
-        # Following. Spotify only shows this list to signed-in visitors.
-        if signed_in and profile.following != 0:
-            if is_root or profile.following is None or profile.following < FOLLOWER_PAGE_CAP:
-                listing = self._call(scraper.fetch_connections, profile_id, "following")
+                with self._session(True) as (scraper, throttle):
+                    listing = self._call(throttle, scraper.fetch_connections, profile_id, "following")
                 if listing.status != "unavailable":
                     profile.following_fetched = True
                     result.following = listing.profiles
                     result.following_known_only = bool(not is_root and limit and len(listing.profiles) >= limit)
-        elif signed_in:
-            profile.following_fetched = True
+
+        profile.last_seen_at = utcnow()
         return result
 
     # ------------------------------------------------------------------

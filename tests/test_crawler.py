@@ -179,34 +179,63 @@ def test_progress_is_reported(repo, settings):
     assert events[0] == (0, 0, 1) and (1, 2, 2) in events
 
 
+GRAPH = {"me": (2, ["x", "y"]), "x": (1, ["y"]), "y": (0, []), "z": (0, []), "w": (0, [])}
+FOLLOWING = {"me": ["x", "z"], "x": ["w"], "z": ["w"]}
+
+
+def hybrid(repo, settings, following="friends"):
+    anon = FakeScraper(GRAPH, hidden=["me"])
+    signed = FakeScraper(GRAPH, hidden=["me"], signed_in=True, following=FOLLOWING)
+    crawler = SpotifyGraphCrawler(anon, signed_scrapers=signed, following=following, repository=repo, settings=settings)
+    return crawler, anon, signed
+
+
 def test_closed_profile_is_empty_signed_out_and_reread_signed_in(store, settings):
-    graph = {"me": (2, ["x", "y"]), "x": (0, []), "y": (0, []), "z": (0, [])}
-    stats = crawl(GraphRepository(store=store), FakeScraper(graph, hidden=["me"]), settings, root="me")
+    stats = crawl(GraphRepository(store=store), FakeScraper(GRAPH, hidden=["me"]), settings, root="me")
     assert stats.new_edges == 0
 
     repo = GraphRepository(store=JsonGraphStore(base_path=store.base_path))
-    scraper = FakeScraper(graph, hidden=["me"], signed_in=True, following={"me": ["x", "z"]})
-    crawler = SpotifyGraphCrawler(scraper, repository=repo, settings=settings)
-    crawler.signed_in = True
+    crawler, anon, signed = hybrid(repo, settings)
     crawler.crawl("me", 1)
-    assert set(repo.profiles) == {"me", "x", "y", "z"}
-    assert {e.key for e in repo.edges} == {("x", "me"), ("y", "me"), ("me", "x"), ("me", "z")}
+    assert {e.key for e in repo.edges} == {
+        ("x", "me"), ("y", "me"), ("me", "x"), ("me", "z"),   # the owner's view of the closed profile
+        ("y", "x"),                                           # a friend's public follower list
+        ("x", "w"), ("z", "w"),                               # friends' following lists
+    }
     assert repo.profiles["me"].read_signed_in and repo.profiles["me"].following_fetched
-    assert sorted(scraper.opened) == ["me", "x", "y", "z"]      # following-only people are visited too
 
-    # A third, signed-in run has nothing left to open.
-    again = FakeScraper(graph, hidden=["me"], signed_in=True, following={"me": ["x", "z"]})
-    crawler = SpotifyGraphCrawler(again, repository=GraphRepository(store=JsonGraphStore(base_path=store.base_path)), settings=settings)
-    crawler.signed_in = True
+    # A second signed-in run has nothing left to open.
+    crawler, anon, signed = hybrid(GraphRepository(store=JsonGraphStore(base_path=store.base_path)), settings)
     crawler.crawl("me", 1)
-    assert again.opened == []
+    assert anon.loads == 0 and signed.loads == 0
+
+
+def test_login_is_used_only_where_it_shows_more(repo, settings):
+    crawler, anon, signed = hybrid(repo, settings)
+    crawler.crawl("me", 2)
+    # Signed in: the starting profile (page, followers, following) and the
+    # following lists of the people directly linked to it.
+    assert signed.overviews == ["me"] and signed.lists == ["me"]
+    assert signed.loads == 3 + 3
+    # Signed out: everybody else's follower list, including friends of friends.
+    assert sorted(anon.lists) == ["w", "x", "y", "z"] and anon.overviews == []
+    assert repo.profiles["x"].read_signed_in is False
+
+
+def test_following_modes(repo, settings):
+    crawler, anon, signed = hybrid(repo, settings, following="root")
+    crawler.crawl("me", 1)
+    assert signed.loads == 3 and ("x", "w") not in {e.key for e in repo.edges}
+
+    crawler, anon, signed = hybrid(repo, settings, following="all")
+    crawler.crawl("me", 2)
+    assert anon.loads == 1                    # only "w", a friend of a friend found through the new lists
+    assert signed.loads == 4                  # following lists of x, y, z and w; nothing is read twice
+    assert ("x", "w") in {e.key for e in repo.edges}
 
 
 def test_being_followed_by_someone_does_not_mark_a_list_as_read(store, settings):
-    graph = {"me": (0, []), "z": (3, ["q"]), "q": (0, [])}
-    scraper = FakeScraper(graph, signed_in=True, following={"me": ["z"]})
-    crawler = SpotifyGraphCrawler(scraper, repository=GraphRepository(store=store), settings=settings)
-    crawler.signed_in = True
+    crawler, anon, signed = hybrid(GraphRepository(store=store), settings, following="root")
     crawler.crawl("me", 1, max_profiles=1)
     repo = GraphRepository(store=JsonGraphStore(base_path=store.base_path))
-    assert repo.profiles["z"].followers_fetch_attempted is False
+    assert "z" in repo.profiles and repo.profiles["z"].followers_fetch_attempted is False
