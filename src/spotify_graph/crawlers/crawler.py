@@ -12,7 +12,7 @@ from spotify_graph.config import Settings, get_settings
 from spotify_graph.ids import canonical_profile_id
 from spotify_graph.logging import get_logger
 from spotify_graph.models.profile import Profile, Relationship, utcnow
-from spotify_graph.crawlers.profile_page import ProfilePageScraper, RateLimited, SessionExpired
+from spotify_graph.crawlers.profile_page import FOLLOWER_PAGE_CAP, ProfilePageScraper, RateLimited, SessionExpired
 from spotify_graph.storage.repository import GraphRepository
 from spotify_graph.storage.run_recorder import RunRecorder
 
@@ -23,6 +23,7 @@ LOGGER = get_logger(__name__)
 class FetchResult:
     profile: Profile
     followers: List[Profile] = field(default_factory=list)
+    following: List[Profile] = field(default_factory=list)
 
 
 @dataclass
@@ -154,6 +155,7 @@ class SpotifyGraphCrawler:
         self.repository = repository or GraphRepository()
         self.run_recorder = run_recorder
         self.throttle = Throttle()
+        self.signed_in = False
         if isinstance(scrapers, ScraperPool):
             self.pool = scrapers
         else:
@@ -197,11 +199,17 @@ class SpotifyGraphCrawler:
                             cached and profile_id == root_id
                             and cached.followers_oversized and not cached.followers_fetched
                         )
-                        if cached and cached.followers_fetch_attempted and not refresh and not skipped_root:
+                        # Closed profiles show their lists only to signed-in
+                        # visitors, so a signed-out read is repeated once.
+                        needs_signed_in_read = bool(cached and self.signed_in and not cached.read_signed_in)
+                        if (
+                            cached and cached.followers_fetch_attempted
+                            and not refresh and not skipped_root and not needs_signed_in_read
+                        ):
                             stats.from_cache += 1
                             cached.last_seen_at = utcnow()
                             self._record_cached(cached)
-                            neighbours[profile_id] = self.repository.get_follower_ids(profile_id)
+                            neighbours[profile_id] = self.repository.get_neighbour_ids(profile_id)
                         else:
                             to_fetch.append(profile_id)
 
@@ -292,37 +300,53 @@ class SpotifyGraphCrawler:
 
     def fetch_profile(self, scraper: ProfilePageScraper, profile_id: str, *, is_root: bool = False) -> FetchResult:
         """Open one profile and, when allowed, its follower list."""
+        signed_in = bool(getattr(scraper, "require_login", False))
         profile = scraper.fetch_profile_overview(profile_id)
         profile.last_seen_at = utcnow()
+        profile.read_signed_in = signed_in
 
         if profile.is_private:
             profile.followers_fetch_attempted = True
             return FetchResult(profile)
 
+        following = self._fetch_following(scraper, profile, is_root) if signed_in else []
+
         if profile.followers == 0:
             profile.followers_fetch_attempted = True
             profile.followers_fetched = True
             profile.followers_collected = 0
-            return FetchResult(profile)
+            return FetchResult(profile, following=following)
 
         # The profile asked for is always read; others respect the size limit.
         limit = self.settings.follower_list_limit
         if not is_root and limit and profile.followers is not None and profile.followers >= limit:
             profile.followers_fetch_attempted = True
             profile.followers_oversized = True
-            return FetchResult(profile)
+            return FetchResult(profile, following=following)
 
         result = scraper.fetch_connections(profile_id, "followers", expected_count=profile.followers)
         if result.status == "unavailable":
             # Leave the flags unset so the next run tries this profile again.
             LOGGER.warning("Follower list for %s did not load; it will be retried next run", profile_id)
-            return FetchResult(profile)
+            return FetchResult(profile, following=following)
 
         profile.followers_fetch_attempted = True
         profile.followers_fetched = True
         profile.followers_collected = len(result.profiles)
         profile.followers_oversized = result.truncated
-        return FetchResult(profile, result.profiles)
+        return FetchResult(profile, result.profiles, following)
+
+    def _fetch_following(self, scraper: ProfilePageScraper, profile: Profile, is_root: bool) -> List[Profile]:
+        """Read who a profile follows. Spotify only shows this when signed in."""
+        if profile.following == 0:
+            profile.following_fetched = True
+            return []
+        # The count includes artists, so the cut-off is the page size itself.
+        if not is_root and profile.following is not None and profile.following >= FOLLOWER_PAGE_CAP:
+            return []
+        result = scraper.fetch_connections(profile.id, "following")
+        profile.following_fetched = True
+        return result.profiles
 
     # ------------------------------------------------------------------
     # Main-thread side: the only place stored data changes.
@@ -346,6 +370,19 @@ class SpotifyGraphCrawler:
                 stats.new_edges += 1
             self._record_edge(edge)
             neighbour_ids.append(follower.id)
+
+        for followed in result.following:
+            if followed.id == profile.id:
+                continue
+            if self.repository.upsert_profile(followed, partial=True):
+                stats.new_profiles += 1
+            self._record_profile(followed)
+            edge = Relationship(source_id=profile.id, target_id=followed.id)
+            if self.repository.add_edge(edge):
+                stats.new_edges += 1
+            self._record_edge(edge)
+            if followed.id not in neighbour_ids:
+                neighbour_ids.append(followed.id)
         return neighbour_ids
 
     def _record_cached(self, profile: Profile) -> None:
@@ -357,6 +394,11 @@ class SpotifyGraphCrawler:
             if follower:
                 self.run_recorder.record_profile(follower)
             self.run_recorder.record_edge(Relationship(source_id=follower_id, target_id=profile.id))
+        for followed_id in self.repository.get_following_ids(profile.id):
+            followed = self.repository.find_profile(followed_id)
+            if followed:
+                self.run_recorder.record_profile(followed)
+            self.run_recorder.record_edge(Relationship(source_id=profile.id, target_id=followed_id))
 
     def _record_profile(self, profile: Profile) -> None:
         if self.run_recorder:

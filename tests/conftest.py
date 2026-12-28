@@ -23,7 +23,13 @@ class FakeScraper:
         *,
         unavailable: Iterable[str] = (),
         missing: Iterable[str] = (),
+        following: Optional[Dict[str, List[str]]] = None,
+        signed_in: bool = False,
+        hidden: Iterable[str] = (),
     ) -> None:
+        self.following = following or {}
+        self.require_login = signed_in
+        self.hidden = set(hidden)  # closed profiles: lists visible only when signed in
         self.graph = graph
         self.unavailable = set(unavailable)
         self.missing = set(missing)
@@ -35,6 +41,8 @@ class FakeScraper:
         if profile_id in self.missing:
             raise ProfileUnavailable(profile_id)
         count = self.graph.get(profile_id, (0, []))[0]
+        if profile_id in self.hidden and not self.require_login:
+            count = None
         return Profile(id=profile_id, display_name=profile_id.title(), followers=count, following=3,
                        avatar_url=f"https://i.scdn.co/image/{profile_id}")
 
@@ -42,7 +50,10 @@ class FakeScraper:
         self.lists.append(profile_id)
         if profile_id in self.unavailable:
             return ConnectionsResult(status="unavailable")
-        people = [Profile(id=f, display_name=f.title()) for f in self.graph[profile_id][1]]
+        if profile_id in self.hidden and not self.require_login:
+            return ConnectionsResult(status="empty")
+        ids = self.following.get(profile_id, []) if relation == "following" else self.graph[profile_id][1]
+        people = [Profile(id=f, display_name=f.title()) for f in ids]
         return ConnectionsResult(status="ok" if people else "empty", profiles=people)
 
 

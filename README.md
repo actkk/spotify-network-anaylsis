@@ -37,10 +37,10 @@ spotify-graph scrape <profile id, link or share link> --depth 1
 - Follower lists with `FOLLOWERS_DOWNLOAD_LIMIT` (250) or more people are skipped, except for the profile you start from. Spotify itself shows at most 1000 followers per list.
 - A page that fails to load is not recorded as private or empty. It is retried on the next run.
 
-Only follower lists are read. Spotify does not show "following" lists to visitors who are not signed in.
+Signed out, only follower lists of open profiles can be read. A closed profile (one that hides its followers and following lists) looks empty, and Spotify never shows "following" lists to signed-out visitors. To crawl your own closed profile, sign in as described below. Signed in, both the followers and the following list of each profile are read, and profiles first seen signed out are read once more.
 
 ### Signing in (optional)
-Only needed if you want to crawl as yourself.
+Needed for your own closed profile, and it also adds "following" lists to the graph. Other people's closed profiles stay hidden either way.
 ```bash
 spotify-graph login                      # opens a window, you log in by hand
 spotify-graph scrape <profile> --login   # reuses the saved session

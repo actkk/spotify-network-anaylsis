@@ -27,6 +27,12 @@ class Profile(BaseModel):
     followers_oversized: bool = False
     # How many followers were read from the list.
     followers_collected: Optional[int] = None
+    # True when the "following" list was read (only possible when signed in).
+    following_fetched: bool = False
+    # True when this profile was last read by a signed-in session. Closed
+    # profiles hide their lists from signed-out visitors, so a signed-out
+    # read says little about them.
+    read_signed_in: bool = False
 
     @field_validator("profile_url", "avatar_url", mode="before")
     @classmethod

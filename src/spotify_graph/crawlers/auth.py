@@ -21,6 +21,7 @@ if (document.querySelector("[data-testid='login-button']")) return 'out';
 if (document.querySelector(
     "[data-testid='user-widget-link'], [data-testid='user-widget-name'], [data-testid='user-widget-avatar']"))
   return 'in';
+if (document.querySelector("[data-testid='global-nav-bar'], [data-testid='now-playing-bar']")) return 'ready';
 return 'unknown';
 """
 
@@ -42,12 +43,21 @@ class SpotifyWebAuthenticator:
         """Open the web player and positively confirm a signed-in session."""
         self.driver.get(self.settings.spotify_base_url)
         deadline = time.monotonic() + timeout
+        ready_since: Optional[float] = None
         while time.monotonic() < deadline:
             state = self.driver.execute_script(SESSION_STATE_JS)
             if state == "in":
                 return True
             if state == "out":
                 return False
+            if state == "ready":
+                # The player is up and offers no Log in button. Give the
+                # button a moment to appear, then let the session cookie decide.
+                ready_since = ready_since or time.monotonic()
+                if time.monotonic() - ready_since >= 2.0:
+                    return self._has_session_cookie()
+            else:
+                ready_since = None
             time.sleep(0.2)
         # The page never settled: do not guess that the session works.
         return False

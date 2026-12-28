@@ -139,3 +139,36 @@ def test_rate_limit_pauses_then_retries_the_same_profile(repo, settings, monkeyp
     stats = crawler.crawl("a", 1)
     assert stats.failed == 0 and stats.rate_limit_pauses == 2
     assert scraper.overviews.count("b") == 1 and len(repo.edges) == 5
+
+
+def test_closed_profile_is_empty_signed_out_and_reread_signed_in(store, settings):
+    graph = {"me": (2, ["x", "y"]), "x": (0, []), "y": (0, []), "z": (0, [])}
+    stats = crawl(GraphRepository(store=store), FakeScraper(graph, hidden=["me"]), settings, root="me")
+    assert stats.new_edges == 0
+
+    repo = GraphRepository(store=JsonGraphStore(base_path=store.base_path))
+    scraper = FakeScraper(graph, hidden=["me"], signed_in=True, following={"me": ["x", "z"]})
+    crawler = SpotifyGraphCrawler(scraper, repository=repo, settings=settings)
+    crawler.signed_in = True
+    crawler.crawl("me", 1)
+    assert set(repo.profiles) == {"me", "x", "y", "z"}
+    assert {e.key for e in repo.edges} == {("x", "me"), ("y", "me"), ("me", "x"), ("me", "z")}
+    assert repo.profiles["me"].read_signed_in and repo.profiles["me"].following_fetched
+    assert sorted(scraper.overviews) == ["me", "x", "y", "z"]   # following-only people are visited too
+
+    # A third, signed-in run has nothing left to open.
+    again = FakeScraper(graph, hidden=["me"], signed_in=True, following={"me": ["x", "z"]})
+    crawler = SpotifyGraphCrawler(again, repository=GraphRepository(store=JsonGraphStore(base_path=store.base_path)), settings=settings)
+    crawler.signed_in = True
+    crawler.crawl("me", 1)
+    assert again.overviews == []
+
+
+def test_being_followed_by_someone_does_not_mark_a_list_as_read(store, settings):
+    graph = {"me": (0, []), "z": (3, ["q"]), "q": (0, [])}
+    scraper = FakeScraper(graph, signed_in=True, following={"me": ["z"]})
+    crawler = SpotifyGraphCrawler(scraper, repository=GraphRepository(store=store), settings=settings)
+    crawler.signed_in = True
+    crawler.crawl("me", 1, max_profiles=1)
+    repo = GraphRepository(store=JsonGraphStore(base_path=store.base_path))
+    assert repo.profiles["z"].followers_fetch_attempted is False

@@ -210,6 +210,7 @@ def scrape(
     run_recorder = RunRecorder()
     pool = ScraperPool(new_scraper, settings.crawl_workers)
     crawler = SpotifyGraphCrawler(pool, repository=repository, settings=settings, run_recorder=run_recorder)
+    crawler.signed_in = use_login
     typer.secho(
         f"Crawling '{root_id}' to depth {depth} with {settings.crawl_workers} browser sessions"
         f"{' (signed in)' if use_login else ' (not signed in)'}.",
@@ -259,6 +260,15 @@ def scrape(
         )
     if stats.stopped_early:
         typer.secho("Stopped at --max-profiles. Run again to continue from here.", fg=typer.colors.YELLOW)
+    root = repository.find_profile(root_id)
+    if root and not use_login and not repository.get_neighbour_ids(root_id) and root.followers is None:
+        typer.secho(
+            f"'{root.display_name or root_id}' shows no followers to visitors who are not signed in, "
+            "which is what a closed profile looks like. If it is your own profile, sign in to read it:\n"
+            "  spotify-graph login\n"
+            f"  spotify-graph scrape {root_id} --depth {depth} --login",
+            fg=typer.colors.YELLOW,
+        )
     typer.echo(f"Totals: {len(repository.profiles)} people, {len(repository.edges)} follow links. Run data: {run_dir}")
     typer.echo("Next: spotify-graph visualize --open")
 

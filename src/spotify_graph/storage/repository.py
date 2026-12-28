@@ -18,6 +18,7 @@ class GraphRepository:
         self.profiles: Dict[str, Profile] = self.store.load_profiles()
         self._edges: Dict[Tuple[str, str], Relationship] = {}
         self._followers: Dict[str, Dict[str, None]] = {}
+        self._following: Dict[str, Dict[str, None]] = {}
         for edge in self.store.load_edges():
             self.add_edge(edge)
 
@@ -25,7 +26,9 @@ class GraphRepository:
         # pointing at a profile prove its list was read.
         for profile_id in self._followers:
             profile = self.profiles.get(profile_id)
-            if profile and not profile.followers_fetch_attempted:
+            # Skip profiles whose follower edges came from other people's
+            # "following" lists rather than from their own follower list.
+            if profile and not profile.followers_fetch_attempted and "followers_fetch_attempted" not in profile.model_fields_set:
                 profile.followers_fetch_attempted = True
                 profile.followers_fetched = True
         LOGGER.debug("Loaded %d profiles and %d edges", len(self.profiles), len(self._edges))
@@ -68,6 +71,8 @@ class GraphRepository:
         profile.followers_fetch_attempted |= existing.followers_fetch_attempted
         profile.followers_fetched |= existing.followers_fetched
         profile.followers_oversized |= existing.followers_oversized
+        profile.following_fetched |= existing.following_fetched
+        profile.read_signed_in |= existing.read_signed_in
         self.profiles[profile.id] = profile
         return False
 
@@ -77,6 +82,7 @@ class GraphRepository:
             return False
         self._edges[edge.key] = edge
         self._followers.setdefault(edge.target_id, {})[edge.source_id] = None
+        self._following.setdefault(edge.source_id, {})[edge.target_id] = None
         return True
 
     def bulk_add_edges(self, edges: Iterable[Relationship]) -> int:
@@ -84,6 +90,15 @@ class GraphRepository:
 
     def get_follower_ids(self, profile_id: str) -> List[str]:
         return list(self._followers.get(profile_id, ()))
+
+    def get_following_ids(self, profile_id: str) -> List[str]:
+        return list(self._following.get(profile_id, ()))
+
+    def get_neighbour_ids(self, profile_id: str) -> List[str]:
+        """Everybody linked to a profile in either direction, once each."""
+        merged = dict(self._followers.get(profile_id, {}))
+        merged.update(self._following.get(profile_id, {}))
+        return list(merged)
 
     def get_followers(self, profile_id: str) -> List[Profile]:
         return [self.profiles[fid] for fid in self.get_follower_ids(profile_id) if fid in self.profiles]

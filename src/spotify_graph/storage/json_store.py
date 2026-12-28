@@ -16,7 +16,10 @@ from spotify_graph.models.profile import Profile, Relationship, utcnow
 
 LOGGER = get_logger(__name__)
 
-_FLAGS = ("followers_fetch_attempted", "followers_fetched", "followers_oversized", "is_private")
+_FLAGS = (
+    "followers_fetch_attempted", "followers_fetched", "followers_oversized", "is_private",
+    "following_fetched", "read_signed_in",
+)
 
 
 class StoreError(RuntimeError):

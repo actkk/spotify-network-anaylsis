@@ -55,6 +55,11 @@ CARD_COUNT_JS = (
     ".querySelectorAll(\"a[href*='/user/']\").length;"
 )
 
+ANY_CARD_COUNT_JS = (
+    "return (document.querySelector('main') || document)"
+    ".querySelectorAll(\"[data-encore-id='card']\").length;"
+)
+
 SCROLL_JS = """
 const links = (document.querySelector('main') || document).querySelectorAll("a[href*='/user/']");
 if (links.length) links[links.length - 1].scrollIntoView({block: 'end'});
@@ -173,7 +178,14 @@ class ProfilePageScraper:
         # so it gets one short look instead of the full timeout.
         timeout = self.settings.page_timeout_seconds if target else min(3.0, self.settings.page_timeout_seconds)
         self.driver.get(list_url)
-        count = self._wait_for_cards(target, timeout)
+        if relation == "following":
+            # A following list mixes people with artists, and its size is not
+            # known in advance: wait until any cards have settled.
+            self._wait_for_cards(None, self.settings.page_timeout_seconds / 2, script=ANY_CARD_COUNT_JS)
+            count = int(self.driver.execute_script(CARD_COUNT_JS) or 0)
+            target = None
+        else:
+            count = self._wait_for_cards(target, timeout)
         if self.require_login and self.driver.execute_script(LOGGED_OUT_JS):
             raise SessionExpired("Spotify session expired during the crawl")
         if count == 0 and self.driver.execute_script(RATE_LIMITED_JS):
@@ -210,12 +222,12 @@ class ProfilePageScraper:
                 return value
             time.sleep(0.1)
 
-    def _wait_for_cards(self, target: Optional[int], timeout: float) -> int:
+    def _wait_for_cards(self, target: Optional[int], timeout: float, *, script: str = CARD_COUNT_JS) -> int:
         """Wait until cards appear and their number stops changing."""
         deadline = time.monotonic() + timeout
         previous = -1
         while True:
-            count = int(self.driver.execute_script(CARD_COUNT_JS) or 0)
+            count = int(self.driver.execute_script(script) or 0)
             if count and (count == previous or (target and count >= target)):
                 return count
             if time.monotonic() >= deadline:
