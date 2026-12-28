@@ -62,10 +62,21 @@ spotify-graph export-graph         # data/graph.graphml for Gephi or Cytoscape
 The graph view is a single HTML file. Circle size shows how many people in the network follow someone, colour shows the group they belong to, and a thick two-way line is a mutual follow. Click a person to see their counts and who they follow. With a large network only the best-connected people are drawn at first (the "Draw" menu changes how many); anyone you search for or click is added with their links.
 
 - **Routes.** Click a person, choose "Find a route from this person", then click or search the person to reach. The page lists every shortest route and some longer ones; click a route to highlight it. "Only along follows" keeps routes where each person follows the next.
-- **Friend groups.** The "Friend groups" tab lists groups of people who are linked to each other more than to everyone else. Click one to see only that group.
+- **Friend groups.** The "Friend groups" tab lists small groups of people who are densely linked to each other (at most about 40 people; bigger ones are split). Everyone in a group has at least two links inside it, so people who only follow one popular account are in no group. A person's panel lists the groups they touch. Click one to see only that group.
 - **Closest people.** A person's panel lists who shares the most connections with them, including people they are not linked to yet.
 
-People can be named by profile link, id or part of their name in the `route` and `closest` commands. The page needs an internet connection to load the pictures and the drawing library (vis-network, pinned by integrity hash).
+People can be named by profile link, id or part of their name in the `route` and `closest` commands.
+
+### Bots
+Follow-bots follow huge numbers of strangers, so they appear in everybody's follower list and would join unrelated people together. A profile is treated as a bot when it follows 5,000 or more accounts, when its name starts with `!` (a trick to appear first in lists), or when it follows several people here and none of the ones that can be checked follow back. Bots are hidden on the page unless you tick "Show bot-like profiles" (a search still finds them), and they are kept out of friend groups, routes and "closest people".
+
+The guess can be wrong, so your word overrules it:
+```bash
+spotify-graph bots                  # who is treated as a bot, and why
+spotify-graph mark-bot "name or id"    # treat as a bot
+spotify-graph unmark-bot "name or id"  # treat as a real person (--auto: back to the guess)
+```
+Rebuild the page with `spotify-graph visualize` afterwards. The page needs an internet connection to load the pictures and the drawing library (vis-network, pinned by integrity hash).
 
 ## Where data lives
 | Path | Content |

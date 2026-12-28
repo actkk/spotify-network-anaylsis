@@ -450,12 +450,13 @@ def route(
     along_follows: bool = typer.Option(False, "--along-follows", help="Every step must be 'follows' in the direction of travel."),
     extra: int = typer.Option(1, "--extra", min=0, max=3, help="Also list routes up to this many steps longer than the shortest."),
     limit: int = typer.Option(10, "--limit", min=1, max=200, help="How many routes to list."),
+    through_bots: bool = typer.Option(False, "--through-bots", help="Also allow routes that pass through bot-like profiles."),
 ) -> None:
     """Find how one person is connected to another: the shortest route and other ways."""
     configure_logging(logging.WARNING)
     graph = build_display_graph()
     a, b = _pick(graph, start), _pick(graph, end)
-    routes = find_routes(graph, a, b, along_follows=along_follows, extra_steps=extra, limit=limit)
+    routes = find_routes(graph, a, b, along_follows=along_follows, extra_steps=extra, limit=limit, through_bots=through_bots)
     if not routes:
         console.print(f"No route from {_name(graph, a)} to {_name(graph, b)} in the saved network.", markup=False)
         raise typer.Exit(code=1)
@@ -474,13 +475,14 @@ def route(
 
 @app.command()
 def groups(
-    min_size: int = typer.Option(4, "--min-size", min=2, help="Leave out groups smaller than this."),
+    min_size: int = typer.Option(3, "--min-size", min=2, help="Leave out groups smaller than this."),
+    max_size: int = typer.Option(40, "--max-size", min=5, help="Split groups larger than this, where they can be split."),
     show: int = typer.Option(8, "--show", min=1, help="How many members to name for each group."),
 ) -> None:
     """List friend groups: people linked to each other more than to everyone else."""
     configure_logging(logging.WARNING)
     graph = build_display_graph()
-    found = friend_groups(graph, min_size=min_size)
+    found = friend_groups(graph, min_size=min_size, max_size=max_size)
     if not found:
         console.print("No groups yet. Crawl more profiles first.")
         return
@@ -513,6 +515,44 @@ def closest(
     for other, score, shared, linked in ranked:
         note = "already linked" if linked else "not linked yet"
         console.print(f"  {_name(graph, other)}: {shared} shared connection(s), {note}", markup=False, highlight=False)
+
+
+@app.command()
+def bots() -> None:
+    """List the profiles treated as bots, and why."""
+    configure_logging(logging.WARNING)
+    graph = build_display_graph()
+    marks = SqliteGraphStore().load_bot_marks()
+    flagged = sorted((n for n, d in graph.nodes(data=True) if d.get("bot")), key=lambda n: -graph.degree(n))
+    for node in flagged:
+        console.print(f"  {_name(graph, node)}  ({node}): {graph.nodes[node]['bot_reason']}", markup=False, highlight=False)
+    cleared = [n for n, flag in marks.items() if not flag and n in graph]
+    for node in cleared:
+        console.print(f"  {_name(graph, node)}  ({node}): marked as a real person by you", markup=False, highlight=False)
+    console.print(f"{len(flagged)} profile(s) treated as bots. Change one with mark-bot or unmark-bot.", markup=False)
+
+
+def _set_mark(person: str, verdict: Optional[bool], done: str) -> None:
+    configure_logging(logging.WARNING)
+    graph = build_display_graph()
+    node = _pick(graph, person)
+    SqliteGraphStore().set_bot_mark(node, verdict)
+    console.print(f"{_name(graph, node)} ({node}) {done} Run 'spotify-graph visualize' to rebuild the page.", markup=False, highlight=False)
+
+
+@app.command("mark-bot")
+def mark_bot(person: str = typer.Argument(..., help="Name, id or profile link.")) -> None:
+    """Treat a profile as a bot: hidden by default, kept out of groups and routes."""
+    _set_mark(person, True, "is now treated as a bot.")
+
+
+@app.command("unmark-bot")
+def unmark_bot(
+    person: str = typer.Argument(..., help="Name, id or profile link."),
+    auto: bool = typer.Option(False, "--auto", help="Forget your verdict and go back to the automatic guess."),
+) -> None:
+    """Treat a profile as a real person, whatever the automatic guess says."""
+    _set_mark(person, None if auto else False, "is back on the automatic guess." if auto else "is now treated as a real person.")
 
 
 def main() -> None:

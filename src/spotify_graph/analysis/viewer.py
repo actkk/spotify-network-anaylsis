@@ -55,6 +55,8 @@ def build_payload(
                 "triangles": stats["triangles"],
                 "rank": rank_position[node],
                 "group": stats["community"],
+                "bot": bool(attrs.get("bot")),
+                "botWhy": str(attrs.get("bot_reason") or ""),
             }
         )
 

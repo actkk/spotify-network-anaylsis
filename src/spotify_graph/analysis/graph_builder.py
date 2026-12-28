@@ -5,6 +5,7 @@ from typing import Dict, List, Tuple
 
 import networkx as nx
 
+from spotify_graph.analysis.bots import apply_bot_flags
 from spotify_graph.logging import get_logger
 from spotify_graph.models import Profile, Relationship
 from spotify_graph.storage.sqlite_store import SqliteGraphStore
@@ -26,6 +27,7 @@ def build_display_graph(
     include_private: bool = True,
 ) -> nx.DiGraph:
     """Directed graph where an edge ``a -> b`` means ``a`` follows ``b``."""
+    store = store or SqliteGraphStore()
     profiles, edges = load_state(store)
     graph = nx.DiGraph()
 
@@ -40,6 +42,8 @@ def build_display_graph(
         if edge.source_id in graph and edge.target_id in graph:
             graph.add_edge(edge.source_id, edge.target_id)
 
+    marks = store.load_bot_marks() if hasattr(store, "load_bot_marks") else {}
+    apply_bot_flags(graph, marks)
     LOGGER.info("Graph contains %d people and %d follow links", graph.number_of_nodes(), graph.number_of_edges())
     return graph
 

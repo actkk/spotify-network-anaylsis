@@ -10,6 +10,7 @@ from typing import Any, Dict, List
 
 import networkx as nx
 
+from spotify_graph.analysis.bots import bots_in, tight_groups
 from spotify_graph.analysis.loops import iter_triangles
 
 
@@ -48,13 +49,11 @@ def compute_metrics(graph: nx.DiGraph) -> Dict[str, Any]:
         triangle_counts.update(trio)
 
     communities: Dict[str, int] = {}
-    if graph.number_of_edges():
-        groups = nx.community.louvain_communities(nx.Graph(undirected), seed=7)
-        # Number communities from largest to smallest; loners share no group.
-        ordered = sorted((g for g in groups if len(g) > 1), key=lambda g: (-len(g), min(map(str, g))))
-        for index, group in enumerate(ordered):
-            for node in group:
-                communities[node] = index
+    # Friend groups, numbered from largest to smallest. Bots, loners and
+    # people who only follow one popular account belong to no group.
+    for index, group in enumerate(tight_groups(graph)):
+        for node in group:
+            communities[node] = index
 
     mutual_pairs = 0
     people: Dict[str, Dict[str, Any]] = {}
@@ -80,6 +79,7 @@ def compute_metrics(graph: nx.DiGraph) -> Dict[str, Any]:
         "mutual_pairs": mutual_pairs // 2,
         "triangles": triangle_total,
         "communities": len(set(communities.values())),
+        "bots": len(bots_in(graph)),
         "components": len(components),
         "largest_component": max(components, default=0),
         "density": (graph.number_of_edges() / (n * (n - 1))) if n > 1 else 0.0,
@@ -89,7 +89,8 @@ def compute_metrics(graph: nx.DiGraph) -> Dict[str, Any]:
 
 def top_people(graph: nx.DiGraph, metrics: Dict[str, Any], key: str, limit: int = 10) -> List[tuple]:
     people = metrics["people"]
-    ranked = sorted(people, key=lambda node: (-people[node][key], str(graph.nodes[node].get("label", node))))
+    bots = bots_in(graph)
+    ranked = sorted((node for node in people if node not in bots), key=lambda node: (-people[node][key], str(graph.nodes[node].get("label", node))))
     return [(graph.nodes[node].get("label", node), people[node][key]) for node in ranked[:limit]]
 
 

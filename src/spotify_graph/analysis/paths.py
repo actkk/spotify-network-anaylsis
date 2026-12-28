@@ -7,6 +7,7 @@ from typing import Dict, Iterator, List, Optional, Tuple
 
 import networkx as nx
 
+from spotify_graph.analysis.bots import bots_in, tight_groups
 from spotify_graph.ids import canonical_profile_id
 
 
@@ -59,6 +60,7 @@ def find_routes(
     along_follows: bool = False,
     extra_steps: int = 1,
     limit: int = 10,
+    through_bots: bool = False,
 ) -> List[List[str]]:
     """Routes from ``source`` to ``target``, shortest first.
 
@@ -70,17 +72,29 @@ def find_routes(
     When the two are directly linked, that one-step route comes first and
     the rest are the ways around through other people: the shortest of
     those, whatever its length, and ones up to ``extra_steps`` longer.
+
+    Routes do not pass through profiles flagged as bots unless
+    ``through_bots`` is set; a bot can still be the start or the end.
     """
     if source not in graph or target not in graph:
         return []
     if source == target:
         return [[source]]
+    skip = set() if through_bots else bots_in(graph) - {source, target}
+
+    def clean(nodes):
+        return (n for n in nodes if n not in skip)
+
     if along_follows:
-        forward, backward = graph.successors, graph.predecessors
+        def forward(node):
+            return clean(graph.successors(node))
+
+        def backward(node):
+            return clean(graph.predecessors(node))
     else:
         def forward(node):
-            yield from graph.successors(node)
-            yield from graph.predecessors(node)
+            yield from clean(graph.successors(node))
+            yield from clean(graph.predecessors(node))
         backward = forward
 
     to_target = _distances(backward, target)
@@ -145,34 +159,30 @@ def closest_people(graph: nx.DiGraph, person: str, limit: int = 15) -> List[Tupl
     Returns ``(id, score, shared connections, already linked)``.
     """
     undirected = graph.to_undirected(as_view=True)
+    bots = bots_in(graph)
     mine = set(undirected[person])
     scores: Dict[str, float] = {}
     shared: Dict[str, int] = {}
     for friend in mine:
         degree = undirected.degree(friend)
-        if degree < 2:
+        if degree < 2 or friend in bots:  # being followed by the same bot means nothing
             continue
         weight = 1.0 / math.log(degree + 1)
         for other in undirected[friend]:
-            if other != person:
+            if other != person and other not in bots:
                 scores[other] = scores.get(other, 0.0) + weight
                 shared[other] = shared.get(other, 0) + 1
     ranked = sorted(scores, key=lambda n: (-scores[n], str(n)))[:limit]
     return [(n, scores[n], shared[n], n in mine) for n in ranked]
 
 
-def friend_groups(graph: nx.DiGraph, min_size: int = 3) -> List[dict]:
-    """Groups of people who are linked to each other more than to the rest."""
-    if not graph.number_of_edges():
-        return []
-    undirected = nx.Graph(graph.to_undirected(as_view=True))
-    groups = nx.community.louvain_communities(undirected, seed=7)
+def friend_groups(graph: nx.DiGraph, min_size: int = 3, max_size: int = 40) -> List[dict]:
+    """Small groups of people densely linked to each other (see ``tight_groups``)."""
+    undirected = graph.to_undirected(as_view=True)
     result = []
-    for members in groups:
-        if len(members) < min_size:
-            continue
+    for ranked in tight_groups(graph, max_size=max_size, min_size=min_size):
+        members = set(ranked)
         inside = undirected.subgraph(members)
-        ranked = sorted(members, key=lambda n: (-inside.degree(n), str(n)))
         mutual = sum(1 for a, b in inside.edges() if graph.has_edge(a, b) and graph.has_edge(b, a))
         result.append({
             "members": ranked,

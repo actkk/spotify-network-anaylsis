@@ -40,6 +40,12 @@ CREATE TABLE IF NOT EXISTS edges (
     PRIMARY KEY (source_id, target_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS edges_by_target ON edges (target_id, source_id);
+-- Your own verdicts, which overrule the automatic bot guess:
+-- is_bot 1 = "this is a bot", 0 = "this is a real person".
+CREATE TABLE IF NOT EXISTS bot_marks (
+    profile_id TEXT PRIMARY KEY,
+    is_bot INTEGER NOT NULL
+) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS profiles_by_name ON profiles (display_name COLLATE NOCASE);
 """
 
@@ -142,6 +148,22 @@ class SqliteGraphStore:
         with closing(self._connect()) as db, db:  # one transaction: all or nothing
             db.executemany(_UPSERT_PROFILE, profile_rows)
             db.executemany(_INSERT_EDGE, edge_rows)
+
+    def load_bot_marks(self) -> Dict[str, bool]:
+        with closing(self._connect()) as db:
+            return {pid: bool(flag) for pid, flag in db.execute("SELECT profile_id, is_bot FROM bot_marks")}
+
+    def set_bot_mark(self, profile_id: str, is_bot: Optional[bool]) -> None:
+        """Record a verdict by hand; ``None`` goes back to the automatic guess."""
+        with closing(self._connect()) as db, db:
+            if is_bot is None:
+                db.execute("DELETE FROM bot_marks WHERE profile_id = ?", (profile_id,))
+            else:
+                db.execute(
+                    "INSERT INTO bot_marks (profile_id, is_bot) VALUES (?, ?) "
+                    "ON CONFLICT(profile_id) DO UPDATE SET is_bot = excluded.is_bot",
+                    (profile_id, int(is_bot)),
+                )
 
     def save(self, profiles: Dict[str, Profile], edges: List[Relationship]) -> None:
         self.save_changes(profiles.values(), edges)

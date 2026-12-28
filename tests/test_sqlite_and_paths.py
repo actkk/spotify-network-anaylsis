@@ -142,3 +142,33 @@ def test_directly_linked_people_also_get_the_ways_around(graph):
     chain = nx.DiGraph([("p", "q"), ("p", "r"), ("r", "s"), ("s", "t"), ("t", "q")])
     assert find_routes(chain, "p", "q", extra_steps=0) == [["p", "q"], ["p", "r", "s", "t", "q"]]
     assert find_routes(nx.DiGraph([("p", "q")]), "p", "q") == [["p", "q"]]
+
+
+def test_crawl_from_a_second_profile_adds_to_the_same_network(tmp_path, settings):
+    from conftest import FakeScraper
+    from spotify_graph.crawlers.crawler import SpotifyGraphCrawler
+
+    world = {
+        "a": (2, ["b", "c"]), "b": (1, ["a"]), "c": (0, []),
+        "p": (2, ["q", "b"]), "q": (1, ["p"]),   # "b" is known from the first crawl
+    }
+
+    def crawl(root):
+        repo = GraphRepository(store=SqliteGraphStore(base_path=tmp_path))
+        scraper = FakeScraper(world)
+        stats = SpotifyGraphCrawler(scraper, repository=repo, settings=settings).crawl(root, 1)
+        return scraper, stats
+
+    crawl("a")
+    first = GraphRepository(store=SqliteGraphStore(base_path=tmp_path))
+    first_edges = {e.key for e in first.edges}
+    assert set(first.profiles) == {"a", "b", "c"}
+
+    scraper, stats = crawl("p")
+    both = GraphRepository(store=SqliteGraphStore(base_path=tmp_path))
+    assert set(both.profiles) == {"a", "b", "c", "p", "q"}       # nothing lost, new people added
+    assert first_edges < {e.key for e in both.edges}             # every old link is still there
+    assert ("b", "p") in {e.key for e in both.edges}             # and the two crawls are joined
+    assert both.profiles["a"].followers == 2                     # what was read before is kept
+    assert "b" not in scraper.opened                             # known people are not read again
+    assert sorted(scraper.opened) == ["p", "q"]

@@ -84,6 +84,8 @@
   .badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
   .badge { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); }
   .badge.warn { color: var(--warn); }
+  .badge { white-space: normal; }
+  code { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px; user-select: all; word-break: break-all; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
   .cell { background: var(--panel-2); border-radius: 8px; padding: 8px 10px; }
   .cell b { display: block; font-size: 16px; font-variant-numeric: tabular-nums; }
@@ -152,6 +154,7 @@
     </select>
     <label class="check"><input type="checkbox" id="onlyMutual"> Show mutual follows only</label>
     <label class="check"><input type="checkbox" id="hideLeaves"> Hide people with a single link</label>
+    <label class="check" id="showBotsRow"><input type="checkbox" id="showBots"> <span id="showBotsText">Show bot-like profiles</span></label>
     <div class="row">
       <button class="btn" id="fit" type="button">Fit to screen</button>
       <button class="btn" id="relayout" type="button">Rearrange</button>
@@ -267,6 +270,16 @@ DATA.edges.forEach(([s, t, mutual], id) => {
 });
 const neighbours = N.map((_, i) => Array.from(new Set(followers[i].concat(following[i]))));
 const followsSet = following.map((list) => new Set(list));
+// Bot-like profiles follow huge numbers of strangers, so they would tie
+// unrelated people together. Unless "Show bot-like profiles" is ticked they
+// are left out of the drawing, the list, routes and closeness.
+const botCount = N.reduce((count, n) => count + (n.bot ? 1 : 0), 0);
+const noBots = (list) => list.filter((j) => !N[j].bot);
+const clean = {followers: followers.map(noBots), following: following.map(noBots), neighbours: neighbours.map(noBots)};
+const hidingBots = () => botCount > 0 && !$("showBots").checked;
+const isHiddenBot = (i) => N[i].bot && hidingBots();
+if (botCount) $("showBotsText").textContent = `Show ${fmt(botCount)} bot-like ${botCount === 1 ? "profile" : "profiles"}`;
+else $("showBotsRow").style.display = "none";
 const searchKey = N.map((n) => (n.name + " " + n.id).toLowerCase());
 
 // ---- header ---------------------------------------------------------------
@@ -320,6 +333,7 @@ function personRow(i, meta) {
 }
 function listMeta(n) {
   const parts = [`${fmt(n.in)} followers here`];
+  if (n.bot) parts.unshift("bot-like");
   if (n.mutual) parts.push(`${fmt(n.mutual)} mutual`);
   return parts.join(" · ");
 }
@@ -328,7 +342,8 @@ function renderList() {
   let ids = ordered($("sort").value);
   if (groupFilter !== null) ids = ids.filter((i) => N[i].group === groupFilter);
   if (q) ids = ids.filter((i) => searchKey[i].includes(q));
-  const total = groupFilter !== null ? groupMembers.get(groupFilter).length : N.length;
+  else if (hidingBots()) ids = ids.filter((i) => !N[i].bot);  // a search still finds them
+  const total = groupFilter !== null ? groupMembers.get(groupFilter).length : N.length - (hidingBots() ? botCount : 0);
   const box = $("people");
   const rows = document.createDocumentFragment();
   $("listTitle").textContent = q ? `${fmt(ids.length)} of ${fmt(total)} people` : `${fmt(total)} people`;
@@ -368,11 +383,12 @@ const byLinks = N.map((_, i) => i).sort((a, b) => neighbours[b].length - neighbo
 function corePeople(limit) {
   if (N.length <= limit) return byLinks.slice();
   const core = [];
+  const hide = hidingBots();
   for (const i of byLinks) {
     if (core.length >= limit || neighbours[i].length < 2) break;
-    core.push(i);
+    if (!(hide && N[i].bot)) core.push(i);
   }
-  return core.length >= 20 ? core : byLinks.slice(0, limit);
+  return core.length >= 20 ? core : byLinks.filter((i) => !(hide && N[i].bot)).slice(0, limit);
 }
 function nodeStyle(i, faded) {
   const c = colorOf(N[i]);
@@ -490,7 +506,7 @@ function restyle() {
     route.forEach((i) => lit.add(i));
     for (let k = 0; k + 1 < route.length; k++) litEdges.add(edgeId.get(route[k] + "|" + route[k + 1]));
   } else if (selected !== null) {
-    lit.add(selected); neighbours[selected].forEach((i) => lit.add(i));
+    lit.add(selected); (hidingBots() ? clean.neighbours : neighbours)[selected].forEach((i) => lit.add(i));
   }
   const inGroup = !route && selected === null && groupFilter !== null;
   if (inGroup) groupMembers.get(groupFilter).forEach((i) => lit.add(i));
@@ -502,7 +518,7 @@ function restyle() {
     const item = nodeStyle(i, focused && !lit.has(i));
     if (route && lit.has(i)) { item.borderWidth = 5; item.color.border = "#ffffff"; }
     const links = onlyMutual ? N[i].mutual : neighbours[i].length;
-    item.hidden = hideLeaves && links <= 1 && !lit.has(i);
+    item.hidden = (hideLeaves && links <= 1 && !lit.has(i)) || (isHiddenBot(i) && !lit.has(i));
     nodeUpdates.push(item);
   }
   nodes.update(nodeUpdates);
@@ -533,6 +549,12 @@ function restyle() {
 }
 $("onlyMutual").addEventListener("change", restyle);
 $("hideLeaves").addEventListener("change", restyle);
+$("showBots").addEventListener("change", () => {
+  // Which people are drawn depends on this, so start the picture again.
+  const keep = selected;
+  closeRoutes(false); shown = PAGE; renderList(); buildGraph();
+  if (keep !== null && !isHiddenBot(keep)) select(keep, false);
+});
 $("drawLimit").addEventListener("change", () => { closeRoutes(false); selected = null; groupFilter = null; $("groupChip").classList.remove("open"); renderList(); $("detail").classList.remove("open"); markActiveRow(); buildGraph(); });
 $("fit").addEventListener("click", () => network && network.fit({animation: true}));
 $("relayout").addEventListener("click", () => {
@@ -565,6 +587,7 @@ function showDetail(i) {
   const badges = $("dBadges"); badges.replaceChildren();
   const badge = (text, warn) => { const b = document.createElement("span"); b.className = "badge" + (warn ? " warn" : ""); b.textContent = text; badges.append(b); };
   if (n.group >= 0) { const b = document.createElement("span"); b.className = "badge"; b.textContent = `Group ${n.group + 1}`; b.style.color = colorOf(n); badges.append(b); }
+  if (n.bot) badge("Looks like a bot: " + n.botWhy, true);
   if (n.private) badge("Private profile", true);
   if (n.tooLarge) badge("Follower list too large to read in full", true);
   else if (!n.listRead && !n.private) badge("Follower list not read yet", false);
@@ -582,7 +605,17 @@ function showDetail(i) {
     cell.append(b, span); grid.append(cell);
   }
 
-  const mutual = followers[i].filter((x) => followsSet[i].has(x));
+  // A bot's own panel shows everything; elsewhere bots are counted, not listed.
+  const hide = hidingBots() && !n.bot;
+  const seen = (list) => hide ? list.filter((x) => !N[x].bot) : list;
+  const hiddenBots = hide ? neighbours[i].length - clean.neighbours[i].length : 0;
+  const note = document.createElement("div"); note.className = "sub"; note.style.margin = "12px 0 4px";
+  const cmd = document.createElement("code");
+  cmd.textContent = `spotify-graph ${n.bot ? "unmark-bot" : "mark-bot"} ${n.id}`;
+  note.append(
+    hiddenBots ? `${fmt(hiddenBots)} bot-like ${hiddenBots === 1 ? "profile linked to this person is" : "profiles linked to this person are"} hidden. ` : "",
+    n.bot ? "Not a bot? Run " : "Is this a bot? Run ", cmd, " and rebuild the page.");
+  const mutual = seen(followers[i]).filter((x) => followsSet[i].has(x));
   const mutualSet = new Set(mutual);
   const close = closestTo(i);
   const closeBox = document.createElement("div");
@@ -597,8 +630,9 @@ function showDetail(i) {
     groupsSection(i),
     closeBox,
     peopleSection("Mutual follows", mutual, "No mutual follows in this network."),
-    peopleSection("Followed by", followers[i].filter((x) => !mutualSet.has(x)), "No one-way followers in this network."),
-    peopleSection("Follows", following[i].filter((x) => !mutualSet.has(x)), "Follows nobody else in this network."),
+    peopleSection("Followed by", seen(followers[i]).filter((x) => !mutualSet.has(x)), "No one-way followers in this network."),
+    peopleSection("Follows", seen(following[i]).filter((x) => !mutualSet.has(x)), "Follows nobody else in this network."),
+    note,
   );
   $("detail").classList.add("open");
   document.querySelector("#detail .d-body").scrollTop = 0;
@@ -617,7 +651,7 @@ function select(i, focus) {
   markActiveRow();
   if (network) {
     // Bring the person and the people around them into the picture.
-    const around = neighbours[i].slice().sort((a, b) => neighbours[b].length - neighbours[a].length).slice(0, 400);
+    const around = (hidingBots() && !N[i].bot ? clean.neighbours : neighbours)[i].slice().sort((a, b) => neighbours[b].length - neighbours[a].length).slice(0, 400);
     draw([i], null);
     draw(around, i);
     restyle();
@@ -668,7 +702,7 @@ function groupRow(g, text) {
 // connections belong to, the ones with most of their connections first.
 function groupsOf(i) {
   const counts = new Map();
-  for (const j of neighbours[i]) { const g = N[j].group; if (g >= 0) counts.set(g, (counts.get(g) || 0) + 1); }
+  for (const j of neighbours[i]) { const g = N[j].group; if (g >= 0 && !N[j].bot) counts.set(g, (counts.get(g) || 0) + 1); }
   const own = N[i].group;
   if (own >= 0 && !counts.has(own)) counts.set(own, 0);
   return Array.from(counts.entries()).sort((a, b) => (b[0] === own) - (a[0] === own) || b[1] - a[1] || a[0] - b[0]);
@@ -683,7 +717,7 @@ function groupsSection(i) {
   found.forEach(([g, count], k) => {
     const size = fmt(groupMembers.get(g).length);
     const row = groupRow(g, (g === N[i].group ? "Their own group · " : "") +
-      `${fmt(count)} of their ${count === 1 ? "connection" : "connections"} · ${size} people in all`);
+      `${fmt(count)} of their connections · ${size} people in all`);
     if (k >= SHOW) row.style.display = "none";
     box.append(row);
   });
@@ -733,12 +767,13 @@ $("groupClear").addEventListener("click", clearGroup);
 // one who is linked to everybody.
 function closestTo(i, limit = 8) {
   const score = new Map(), shared = new Map();
+  const hide = hidingBots();
   for (const u of neighbours[i]) {
     const degree = neighbours[u].length;
-    if (degree < 2 || degree > 1500) continue;
+    if (degree < 2 || degree > 1500 || (hide && N[u].bot)) continue;
     const weight = 1 / Math.log(degree + 1);
     for (const w of neighbours[u]) {
-      if (w === i) continue;
+      if (w === i || (hide && N[w].bot)) continue;
       score.set(w, (score.get(w) || 0) + weight);
       shared.set(w, (shared.get(w) || 0) + 1);
     }
@@ -769,8 +804,10 @@ function distancesTo(target, adjacency, blocked) {
 // All shortest routes first, then routes one and two steps longer, each
 // passing through nobody twice. Distances to the target prune dead ends.
 function findRoutes(from, to, directed) {
-  const forward = directed ? following : neighbours;
-  const backward = directed ? followers : neighbours;
+  // Routes do not pass through bots, unless one of the two ends is a bot.
+  const lists = hidingBots() && !N[from].bot && !N[to].bot ? clean : {followers, following, neighbours};
+  const forward = directed ? lists.following : lists.neighbours;
+  const backward = directed ? lists.followers : lists.neighbours;
   let dist = distancesTo(to, backward);
   if (dist[from] < 0) return {shortest: -1, list: [], direct: false};
   let shortest = dist[from];
