@@ -73,7 +73,7 @@ A small server on your own computer reads the database and the browser asks it o
 - **Routes** between two people: the shortest ones, optionally one step longer, and the ways round a direct link. Routes never pass through bots.
 - **Live while crawling.** The app re-reads the database every 10 minutes when it has grown (`--refresh-minutes`), or when you press "update now".
 
-The server listens on `127.0.0.1` only and never writes to the database. Code: `src/spotify_graph/server` (FastAPI) and `web/` (React, TypeScript, WebGL).
+The server listens on `127.0.0.1` only and never writes to the database. Code: `src/spotify_graph/server` (FastAPI) and `web/` (plain TypeScript and WebGL, no framework).
 
 ## Exploring the result
 
