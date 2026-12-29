@@ -1,17 +1,38 @@
-import { Brief, Circle, Person, Routes } from "./api";
+import { Brief, Circle, Group, Person, Routes } from "./api";
 import { avatar, h, replace } from "./dom";
 import { searchBox } from "./search";
 
 const count = (n: number | null) => (n === null || n === undefined ? "–" : n.toLocaleString());
 
-function personRow(person: Brief, onPick: (p: Brief) => void): HTMLElement {
+export function personRow(person: Brief, onPick: (p: Brief) => void, note?: string): HTMLElement {
   return h(
     "button",
     { class: "row", onClick: (e: Event) => { e.stopPropagation(); onPick(person); } },
     avatar(person, 32),
     h("span", { class: "row-name" }, person.name),
     person.bot && h("span", { class: "tag" }, "bot"),
-    h("span", { class: "row-links" }, person.links.toLocaleString()),
+    h("span", { class: "row-links" }, note ?? person.links.toLocaleString()),
+  );
+}
+
+/** One group of the whole network. */
+export function groupPanel(group: Group, basis: string, handlers: { onPick: (p: Brief) => void; onClose: () => void }): HTMLElement {
+  return h(
+    "aside",
+    { class: "panel" },
+    h("button", { class: "close", "aria-label": "Close", onClick: handlers.onClose }, "×"),
+    h("header", { class: "who" }, h("div", null, h("h2", null, `Group of ${group.size.toLocaleString()} people`), h("p", { class: "hint" }, basis))),
+    h(
+      "section",
+      null,
+      h("h3", null, "Best connected members"),
+      h(
+        "div",
+        { class: "list" },
+        group.people.map((p) => personRow(p, handlers.onPick)),
+        group.size > group.people.length && h("div", { class: "more" }, `and ${(group.size - group.people.length).toLocaleString()} more`),
+      ),
+    ),
   );
 }
 
@@ -109,7 +130,7 @@ export function personPanel(person: Person, handlers: PersonHandlers): HTMLEleme
           { class: "badges" },
           person.bot && h("span", { class: "tag warn" }, "looks like a bot"),
           person.private && h("span", { class: "tag" }, "closed profile"),
-          h("span", { class: "tag soft" }, `community of ${person.communitySize.toLocaleString()}`),
+          h("span", { class: "tag soft" }, person.setAside ? "not placed in a group" : `group of ${person.communitySize.toLocaleString()}`),
         ),
       ),
     ),
@@ -137,6 +158,13 @@ export function personPanel(person: Person, handlers: PersonHandlers): HTMLEleme
     person.circles.length > 0 &&
       h("section", null, h("h3", null, "Friend circles ", h("small", null, `people around ${person.name} who know each other`)), circles),
     lists,
+    person.closest.length > 0 &&
+      h(
+        "section",
+        null,
+        h("h3", null, "Closest, not linked yet ", h("small", null, "people who share the most connections with this person; rarer shared connections count more")),
+        h("div", { class: "list" }, person.closest.map((p) => personRow(p, handlers.onPick, `${p.shared} shared`))),
+      ),
     h(
       "section",
       { class: "fine" },

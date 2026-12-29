@@ -16,28 +16,48 @@ export type Person = Brief & {
   neighbours: number[];
   mutualIndex: number[];
   circles: Circle[];
+  closest: (Brief & { shared: number })[];
+  setAside: boolean;
 };
 export type Route = { people: Brief[]; kinds: ("mutual" | "follows" | "followed")[] };
 export type Routes = { steps: number | null; direct: boolean; routes: Route[] };
+export type GroupingInfo = { key: string; title: string; basis: string; communities: number; lump: number | null; bounds: [number, number, number, number] };
 export type Meta = {
   version: number;
   people: number;
   links: number;
   bots: number;
-  communities: number;
   read: number;
+  pairs: number;
+  mutualPairs: number;
   loadedAt: number;
-  bounds: [number, number, number, number];
+  groupings: GroupingInfo[];
   inDatabase: { people: number; links: number };
   loading: boolean;
 };
+export type Counted = Brief & { count: number };
+export type GroupSummary = { c: number; size: number; read: number; inside: number; people: Brief[] };
+export type Insights = {
+  groups: GroupSummary[];
+  groupCount: number;
+  setAside: number;
+  modularity: number;
+  mostFollowed: Counted[];
+  mostMutual: Counted[];
+  bridges: Counted[];
+};
+export type Group = { c: number; size: number; people: Brief[]; index: number[] };
 export type View = { people: { i: number; name: string; avatar: string | null }[]; edges: number[]; count: number | null };
 
 export class Stale extends Error {}
 
 let version = 0;
+let grouping = "links";
 export const setVersion = (v: number) => {
   version = v;
+};
+export const setGrouping = (key: string) => {
+  grouping = key;
 };
 
 async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -47,7 +67,7 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   return response.json();
 }
 const q = (params: Record<string, string | number>) =>
-  new URLSearchParams({ v: String(version), ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) });
+  new URLSearchParams({ v: String(version), g: grouping, ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) });
 
 export const api = {
   meta: () => get<Meta>("/api/meta"),
@@ -64,5 +84,7 @@ export const api = {
   route: (a: number, b: number, extra: number) => get<Routes>(`/api/route?${q({ a, b, extra })}`),
   view: (x0: number, y0: number, x1: number, y1: number, signal?: AbortSignal) =>
     get<View>(`/api/view?${q({ x0, y0, x1, y1 })}`, signal),
+  insights: () => get<Insights>(`/api/insights?${q({})}`),
+  group: (c: number) => get<Group>(`/api/group?${q({ c })}`),
   reload: () => fetch("/api/reload", { method: "POST" }),
 };

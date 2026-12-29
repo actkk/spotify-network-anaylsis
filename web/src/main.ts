@@ -1,8 +1,8 @@
-import { api, Brief, Circle, Meta, Person, Routes, setVersion, Stale, View } from "./api";
+import { api, Brief, Circle, Group, Insights, Meta, Person, Routes, setGrouping, setVersion, Stale, View } from "./api";
 import { buildColors, isBot } from "./colors";
-import { h, replace } from "./dom";
+import { avatar, h, replace } from "./dom";
 import { Mark, Overlay } from "./overlay";
-import { personPanel, routePanel } from "./panel";
+import { groupPanel, personPanel, personRow, routePanel } from "./panel";
 import { Renderer } from "./renderer";
 import { searchBox } from "./search";
 import "./styles.css";
@@ -14,6 +14,8 @@ const canvas = h("canvas", { class: "stage" });
 const overlayRoot = h("div", { class: "overlay" });
 const tip = h("div", { class: "tip", hidden: true });
 const side = h("div", { class: "side" });
+const insightsRoot = h("div", { class: "insights-root" });
+const groupSelect = h("select", { class: "select", title: "What the groups and the picture are based on" });
 const stats = h("div", { class: "bottom-stats" });
 const botsBox = h("input", { type: "checkbox" });
 const botsLabel = h("span", null, " Show bots");
@@ -61,12 +63,18 @@ let keepId: string | null = null;
 let loading = false;
 let routePane: ReturnType<typeof routePanel> | null = null;
 let routeTicket = 0;
+let groupKey = "links";
+let group: Group | null = null;
+let insights: Insights | null = null;
+let insightsOpen = false;
+let insightsTab = 0;
+const grouping = () => meta?.groupings.find((g) => g.key === groupKey) ?? null;
 
 const overlay = new Overlay(overlayRoot, renderer, (i) => choose(i, false));
 const hidden = (i: number) => !showBots && isBot(flags, i);
 
 // ---- loading a snapshot of the network ---------------------------------------
-async function load(first: boolean): Promise<void> {
+async function load(first: boolean, fit = first): Promise<void> {
   if (loading) return;
   loading = true;
   status.hidden = false;
@@ -75,16 +83,21 @@ async function load(first: boolean): Promise<void> {
   try {
     const info = await api.meta();
     setVersion(info.version);
+    if (!info.groupings.some((g) => g.key === groupKey)) groupKey = info.groupings[0].key;
+    setGrouping(groupKey);
+    const lump = info.groupings.find((g) => g.key === groupKey)?.lump ?? null;
     const buffer = await api.nodes();
     const n = info.people;
     community = new Uint16Array(buffer.slice(n * 12, n * 14));
     flags = new Uint8Array(buffer, n * 14, n);
-    renderer.setNodes(new Float32Array(buffer, 0, n * 2), new Float32Array(buffer, n * 8, n), buildColors(community, flags, showBots));
+    renderer.setNodes(new Float32Array(buffer, 0, n * 2), new Float32Array(buffer, n * 8, n), buildColors(community, flags, showBots, lump));
     meta = latest = info;
+    group = null;
+    insights = null;
     view = null;
     person = null;
     resetSelection();
-    if (first) renderer.fitAll();
+    if (fit) renderer.fitAll();
     if (keepId) {
       const found = await api.find(keepId).catch(() => null);
       if (found) person = await api.person(found.i);
@@ -93,11 +106,14 @@ async function load(first: boolean): Promise<void> {
     loading = false;
     drawSide();
     drawBottom();
+    drawGroupings();
     emphasise(false);
     refreshView();
+    if (insightsOpen) void openInsights();
+    if (fit && !first && person) renderer.fitPeople([person.i, ...person.neighbours.slice(0, 4000)], 130, PANEL);
   } catch (e) {
     loading = false;
-    if (e instanceof Stale) return load(false);
+    if (e instanceof Stale) return load(false, fit);
     fail("The app could not read the network. Is `spotify-graph serve` still running?");
   }
 }
@@ -119,6 +135,7 @@ async function choose(index: number, move = true) {
     const chosen = await api.person(index);
     keepId = chosen.id;
     person = chosen;
+    group = null;
     resetSelection();
     drawSide();
     emphasise(false);
@@ -128,9 +145,24 @@ async function choose(index: number, move = true) {
   }
 }
 
+async function chooseGroup(c: number) {
+  try {
+    const found = await api.group(c);
+    keepId = null;
+    person = null;
+    resetSelection();
+    group = found;
+    drawSide();
+    emphasise(true);
+  } catch (e) {
+    if (e instanceof Stale) stale();
+  }
+}
+
 function clear() {
   keepId = null;
   person = null;
+  group = null;
   resetSelection();
   drawSide();
   emphasise(false);
@@ -157,7 +189,10 @@ async function findRoutes() {
 
 // ---- the side panel ---------------------------------------------------------------
 function drawSide() {
-  legend.hidden = !!person || !meta;
+  legend.hidden = !!person || !!group || !meta || insightsOpen;
+  if (!person && group) {
+    return replace(side, groupPanel(group, grouping()?.basis ?? "", { onPick: (p) => void choose(p.i), onClose: clear }));
+  }
   if (!person) return replace(side);
   if (!routing) {
     routePane = null;
@@ -258,6 +293,12 @@ function emphasise(move: boolean) {
     renderer.setLines("route", both, [0.36, 0.93, 0.6, 0.55], 1.2);
     add(person, 2);
     [...person.mutual.people, ...person.followersOnly.people.slice(0, 60), ...person.followingOnly.people.slice(0, 60)].forEach((p) => add(p, 1));
+  } else if (group) {
+    renderer.setHighlight(group.index);
+    renderer.setLines("focus", null);
+    renderer.setLines("route", null);
+    if (move) renderer.fitPeople(group.index, 110, PANEL);
+    group.people.slice(0, 60).forEach((p) => add(p, 1));
   } else {
     renderer.setHighlight(null);
     renderer.setLines("focus", null);
@@ -279,7 +320,7 @@ function refreshView() {
     .view(x0, y0, x1, y1, viewAbort.signal)
     .then((found) => {
       view = found;
-      if (person) drawViewLinks();
+      if (person || group) drawViewLinks();
       else emphasise(false);
     })
     .catch((e) => e instanceof Stale && stale());
@@ -305,7 +346,7 @@ function drawBottom() {
     stats,
     figure(meta.people, "people"),
     figure(meta.links, "follow links"),
-    figure(meta.communities, "communities"),
+    figure(grouping()?.communities ?? 0, "groups"),
     h("span", { class: "muted" }, `as of ${time}`),
     latest?.loading
       ? h("span", { class: "fresh" }, "loading new data…")
@@ -328,9 +369,88 @@ function drawBottom() {
 
 botsBox.addEventListener("change", () => {
   showBots = botsBox.checked;
-  renderer.setColors(buildColors(community, flags, showBots));
+  renderer.setColors(buildColors(community, flags, showBots, grouping()?.lump ?? null));
   emphasise(false);
 });
+
+// ---- ways of grouping, and analyses of the whole network ----------------------------------
+function drawGroupings() {
+  if (!meta) return;
+  replace(groupSelect, meta.groupings.map((g) => h("option", { value: g.key, selected: g.key === groupKey }, `Group by: ${g.title.toLowerCase()}`)));
+}
+groupSelect.addEventListener("change", () => {
+  groupKey = groupSelect.value;
+  void load(false, true);
+});
+
+async function openInsights() {
+  insightsOpen = true;
+  drawInsights();
+  drawSide();
+  if (insights) return;
+  try {
+    insights = await api.insights();
+    drawInsights();
+  } catch (e) {
+    if (e instanceof Stale) stale();
+  }
+}
+
+function drawInsights() {
+  if (!insightsOpen || !meta) return replace(insightsRoot);
+  const current = grouping();
+  const close = h("button", { class: "close", "aria-label": "Close", onClick: () => { insightsOpen = false; drawInsights(); drawSide(); } }, "×");
+  const head = [
+    close,
+    h("h2", null, "Analyses"),
+    h("p", { class: "hint" }, `${meta.people.toLocaleString()} people, ${meta.pairs.toLocaleString()} linked pairs. ${Math.round((meta.mutualPairs / Math.max(meta.pairs, 1)) * 100)}% of the pairs follow each other, as far as the lists read so far show. The lists of ${meta.read.toLocaleString()} people were read.`),
+  ];
+  if (!insights || !current) return replace(insightsRoot, h("aside", { class: "panel left" }, head, h("div", { class: "more" }, "Working it out…")));
+  const data = insights;
+  const tabs = [
+    {
+      label: "Groups",
+      note: `${current.basis} ${data.groupCount.toLocaleString()} groups were found${data.setAside ? `, and ${data.setAside.toLocaleString()} people were set aside` : ""}. Division quality ${data.modularity} (0 = no better than chance, 1 = perfectly separate).`,
+      body: () =>
+        data.groups.map((g) =>
+          h(
+            "button",
+            { class: "circle-head group-row", onClick: () => void chooseGroup(g.c) },
+            h("span", { class: "faces" }, g.people.slice(0, 5).map((p) => avatar(p, 24))),
+            h("span", { class: "circle-size" }, `${g.size.toLocaleString()} people`, h("small", null, g.people.slice(0, 3).map((p) => p.name).join(", "))),
+            h("span", { class: "circle-density", title: "Share of the group's ties that stay inside the group" }, `${g.inside}% inside`),
+          ),
+        ),
+    },
+    {
+      label: "Most followed",
+      note: "People with the most followers among the people in this network. Bots are left out.",
+      body: () => data.mostFollowed.map((p) => personRow(p, (x) => void choose(x.i), `${p.count.toLocaleString()} followers here`)),
+    },
+    {
+      label: "Most mutual",
+      note: "People with the most two-way follows: they follow someone who follows them back. A sign of real acquaintance rather than fame.",
+      body: () => data.mostMutual.map((p) => personRow(p, (x) => void choose(x.i), `${p.count.toLocaleString()} mutual`)),
+    },
+    {
+      label: "Bridges",
+      note: "People whose links reach the most different groups (in the grouping chosen below). They tie otherwise separate circles together.",
+      body: () => data.bridges.map((p) => personRow(p, (x) => void choose(x.i), `${p.count} groups`)),
+    },
+  ];
+  const tab = tabs[Math.min(insightsTab, tabs.length - 1)];
+  replace(
+    insightsRoot,
+    h(
+      "aside",
+      { class: "panel left" },
+      head,
+      h("div", { class: "tabs" }, tabs.map((t, index) => h("button", { class: t === tab ? "on" : "", onClick: () => { insightsTab = index; drawInsights(); } }, t.label))),
+      h("p", { class: "hint" }, tab.note),
+      h("div", { class: "list" }, tab.body()),
+    ),
+  );
+}
 
 // Notice when the server has read newer data from the database.
 setInterval(() => {
@@ -431,13 +551,16 @@ app.append(
     { class: "top" },
     h("div", { class: "brand" }, h("span", { class: "dot" }), " Follow network"),
     searchBox({ placeholder: "Search for a person, or paste a profile link", onPick: (p) => void choose(p.i), onStale: stale }).el,
+    h("button", { class: "brand button-like", onClick: () => (insightsOpen ? ((insightsOpen = false), drawInsights(), drawSide()) : void openInsights()) }, "Analyses"),
   ),
+  insightsRoot,
   side,
   h(
     "div",
     { class: "bottom" },
     stats,
     h("span", { class: "spacer" }),
+    groupSelect,
     h("label", { class: "check" }, botsBox, botsLabel),
     h("button", { class: "ghost", onClick: () => renderer.fitAll(true) }, "Show everything"),
   ),

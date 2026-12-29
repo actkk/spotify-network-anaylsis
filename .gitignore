@@ -25,6 +25,7 @@ __pycache__/
 # OS files
 .DS_Store
 
-# Front end
+# The app
 web/node_modules/
-src/spotify_graph/server/static/
+web/dist/
+server/target/

@@ -60,20 +60,33 @@ The session is saved to `data/cookies.json`, readable only by your user. Signing
 ## The app (best for large networks)
 
 ```bash
-pip install -e ".[app]"                      # once: FastAPI, igraph, numpy
+(cd server && cargo build --release)         # once: builds the server (needs Rust)
 (cd web && npm install && npm run build)     # once: builds the pages (needs Node 20+)
 spotify-graph serve                          # opens http://127.0.0.1:8765
 ```
 
-A small server on your own computer reads the database and the browser asks it only for what is on screen, so half a million people open in a few seconds.
+A small server on your own computer reads the database and the browser asks it only for what is on screen. Half a million people load in a few seconds.
 
-- **Everybody at once.** Each dot is a person, coloured by community and drawn with the graphics card. Zoom in and the links, names and pictures of that neighbourhood appear.
+- **Everybody at once.** Each dot is a person, coloured by group and drawn with the graphics card. Zoom in and the links, names and pictures of that neighbourhood appear.
 - **Search** by name or by pasting a profile link.
-- **A person's panel** shows mutual follows, followers and following, their friend circles, and a note when Spotify did not show everything.
+- **A person's panel** shows mutual follows, followers and following, their friend circles, the closest people they are not linked to yet, and a note when Spotify did not show everything.
 - **Routes** between two people: the shortest ones, optionally one step longer, and the ways round a direct link. Routes never pass through bots.
+- **Analyses** of the whole network: the groups, the most followed people, the people with the most two-way follows, and the bridges between groups.
 - **Live while crawling.** The app re-reads the database every 10 minutes when it has grown (`--refresh-minutes`), or when you press "update now".
 
-The server listens on `127.0.0.1` only and never writes to the database. Code: `src/spotify_graph/server` (FastAPI) and `web/` (plain TypeScript and WebGL, no framework).
+### How people are grouped
+
+Groups are found with the Louvain method: people are moved between groups until as many ties as possible fall inside groups rather than between them. What counts as a tie is your choice, at the bottom of the app:
+
+| Group by | What a tie is | Good for |
+| --- | --- | --- |
+| Every link counts the same | A follow in either direction, weight 1 | The broad map: who sits in whose audience |
+| Closer ties count more | Mutual follows count double, and each connection two people share adds half again (up to 8) | Communities built on real closeness rather than on one popular account |
+| Only people who follow each other | Mutual follows only, strengthened by shared connections | Likely real friend groups; everybody else is set aside in grey |
+
+Bots are left out of every grouping. A person's **friend circles** are found the same way, but only among that person's own connections. **Closest people** are ranked by shared connections, where a shared connection who knows few people counts for more than one who knows thousands (Adamic-Adar). A mutual follow can only be seen when both people's lists were read, so the two-way groupings get better the deeper the crawl goes.
+
+The server listens on `127.0.0.1` only, refuses requests addressed to any other host name, and never writes to the database. Code: `server/` (Rust) and `web/` (plain TypeScript and WebGL, no framework).
 
 ## Exploring the result
 

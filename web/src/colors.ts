@@ -15,7 +15,7 @@ export function communityColor(community: number): [number, number, number] {
   return hsl(hue, 0.62 + 0.2 * ((community * 7) % 3) / 2, 0.6 + 0.08 * ((community * 5) % 3) / 2);
 }
 
-export function buildColors(community: Uint16Array, flags: Uint8Array, showBots: boolean): Uint8Array {
+export function buildColors(community: Uint16Array, flags: Uint8Array, showBots: boolean, lump: number | null = null): Uint8Array {
   const n = community.length;
   const out = new Uint8Array(n * 4);
   const cache = new Map<number, [number, number, number]>();
@@ -23,6 +23,11 @@ export function buildColors(community: Uint16Array, flags: Uint8Array, showBots:
     const flag = flags[i];
     if (flag & FLAG_BOT) {
       out.set([120, 126, 140, showBots ? 150 : 0], 4 * i);
+      continue;
+    }
+    if (community[i] === lump) {
+      // Nobody this grouping can place: kept in the picture, but quiet.
+      out.set([86, 92, 108, 70], 4 * i);
       continue;
     }
     let colour = cache.get(community[i]);

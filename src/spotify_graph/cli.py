@@ -378,27 +378,27 @@ def serve(
     open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the app in your browser."),
 ) -> None:
     """Run the app: the whole network in your browser, read live from the database."""
-    configure_logging()
-    try:
-        import uvicorn
+    import subprocess
+    import threading
 
-        from spotify_graph.server.app import create_app
-    except ImportError:
-        raise _fail('The app needs a few extra packages. Install them with: pip install -e ".[app]"')
     database = PROJECT_ROOT / "data" / "graph.db"
     if not database.is_file():
         raise _fail("There is no data yet. Run `spotify-graph scrape <profile link>` first.")
-    static = Path(__file__).parent / "server" / "static"
-    if not (static / "index.html").is_file():
+    binary = PROJECT_ROOT / "server" / "target" / "release" / "spotify-graph-server"
+    if not binary.is_file():
+        raise _fail("The app's server is not built yet. Run: cd server && cargo build --release")
+    pages = PROJECT_ROOT / "web" / "dist"
+    if not (pages / "index.html").is_file():
         raise _fail("The app's pages are not built yet. Run: cd web && npm install && npm run build")
-    typer.echo("Reading the network. A large one takes up to a minute…")
-    application = create_app(database, static, refresh_minutes=refresh_minutes)
     address = f"http://127.0.0.1:{port}"
-    typer.secho(f"The app is running at {address}  (Ctrl+C stops it)", fg=typer.colors.GREEN)
     if open_browser:
-        webbrowser.open(address)
-    # 127.0.0.1 only: the app is for this computer, not for the network it is on.
-    uvicorn.run(application, host="127.0.0.1", port=port, log_level="warning")
+        # Give the server a moment to read the network before the browser asks for it.
+        threading.Timer(4.0, webbrowser.open, args=(address,)).start()
+    command = [str(binary), "--db", str(database), "--static", str(pages), "--port", str(port), "--refresh-minutes", str(refresh_minutes)]
+    try:
+        raise typer.Exit(code=subprocess.call(command))
+    except KeyboardInterrupt:
+        raise typer.Exit(code=0)
 
 
 @app.command()
