@@ -340,6 +340,11 @@ def visualize(
     exclude_private: bool = typer.Option(False, "--exclude-private/--include-private", help="Leave out private profiles."),
     title: str = typer.Option("Spotify follow network", help="Heading shown in the viewer."),
     open_browser: bool = typer.Option(False, "--open/--no-open", help="Open the result in your browser."),
+    min_links: int = typer.Option(
+        1,
+        min=1,
+        help="Leave out people with fewer links than this whose own lists were never read. Use 2 or 3 to keep a very large network openable.",
+    ),
 ) -> None:
     """Build an interactive graph showing everybody with their picture and name."""
     configure_logging()
@@ -347,6 +352,15 @@ def visualize(
         graph = build_display_graph(include_private=not exclude_private)
     except StoreError as exc:
         raise _fail(str(exc))
+    if min_links > 1:
+        total = graph.number_of_nodes()
+        keep = [
+            node
+            for node, data in graph.nodes(data=True)
+            if graph.degree(node) >= min_links or data.get("followers_fetch_attempted") or data.get("following_fetched")
+        ]
+        graph = graph.subgraph(keep).copy()
+        typer.echo(f"Left out {total - graph.number_of_nodes()} of {total} people with fewer than {min_links} links.")
     destination = _resolve(output)
     payload = write_viewer(graph, destination, base_url=_load_settings().spotify_base_url, title=title)
     typer.secho(
