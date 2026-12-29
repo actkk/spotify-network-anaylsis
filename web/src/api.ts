@@ -1,0 +1,68 @@
+export type Brief = { i: number; id: string; name: string; avatar: string | null; links: number; bot: boolean };
+export type Listing = { total: number; people: Brief[] };
+export type Circle = { size: number; density: number; people: Brief[]; index: number[] };
+export type Person = Brief & {
+  url: string;
+  followers: number | null;
+  following: number | null;
+  private: boolean;
+  botReason: string;
+  community: number;
+  communitySize: number;
+  mutual: Listing;
+  followersOnly: Listing;
+  followingOnly: Listing;
+  gaps: string[];
+  neighbours: number[];
+  mutualIndex: number[];
+  circles: Circle[];
+};
+export type Route = { people: Brief[]; kinds: ("mutual" | "follows" | "followed")[] };
+export type Routes = { steps: number | null; direct: boolean; routes: Route[] };
+export type Meta = {
+  version: number;
+  people: number;
+  links: number;
+  bots: number;
+  communities: number;
+  read: number;
+  loadedAt: number;
+  bounds: [number, number, number, number];
+  inDatabase: { people: number; links: number };
+  loading: boolean;
+};
+export type View = { people: { i: number; name: string; avatar: string | null }[]; edges: number[]; count: number | null };
+
+export class Stale extends Error {}
+
+let version = 0;
+export const setVersion = (v: number) => {
+  version = v;
+};
+
+async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, { signal });
+  if (response.status === 409) throw new Stale();
+  if (!response.ok) throw new Error(`${response.status}`);
+  return response.json();
+}
+const q = (params: Record<string, string | number>) =>
+  new URLSearchParams({ v: String(version), ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) });
+
+export const api = {
+  meta: () => get<Meta>("/api/meta"),
+  async nodes(): Promise<ArrayBuffer> {
+    const response = await fetch(`/api/nodes.bin?${q({})}`);
+    if (response.status === 409) throw new Stale();
+    if (!response.ok) throw new Error(`${response.status}`);
+    return response.arrayBuffer();
+  },
+  search: (text: string, signal?: AbortSignal) => get<{ people: Brief[] }>(`/api/search?${q({ q: text })}`, signal),
+  person: (i: number) => get<Person>(`/api/person/${i}?${q({})}`),
+  brief: (i: number, signal?: AbortSignal) => get<Brief>(`/api/brief/${i}?${q({})}`, signal),
+  find: (id: string) => get<Brief>(`/api/find?${q({ id })}`),
+  route: (a: number, b: number, extra: number) => get<Routes>(`/api/route?${q({ a, b, extra })}`),
+  view: (x0: number, y0: number, x1: number, y1: number, signal?: AbortSignal) =>
+    get<View>(`/api/view?${q({ x0, y0, x1, y1 })}`, signal),
+  reload: () => fetch("/api/reload", { method: "POST" }),
+};

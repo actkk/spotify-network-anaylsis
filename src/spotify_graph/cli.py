@@ -372,6 +372,36 @@ def visualize(
 
 
 @app.command()
+def serve(
+    port: int = typer.Option(8765, min=1024, max=65535, help="Port on this computer."),
+    refresh_minutes: float = typer.Option(10.0, min=1.0, help="How often to pick up new data while a crawl is running."),
+    open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the app in your browser."),
+) -> None:
+    """Run the app: the whole network in your browser, read live from the database."""
+    configure_logging()
+    try:
+        import uvicorn
+
+        from spotify_graph.server.app import create_app
+    except ImportError:
+        raise _fail('The app needs a few extra packages. Install them with: pip install -e ".[app]"')
+    database = PROJECT_ROOT / "data" / "graph.db"
+    if not database.is_file():
+        raise _fail("There is no data yet. Run `spotify-graph scrape <profile link>` first.")
+    static = Path(__file__).parent / "server" / "static"
+    if not (static / "index.html").is_file():
+        raise _fail("The app's pages are not built yet. Run: cd web && npm install && npm run build")
+    typer.echo("Reading the network. A large one takes up to a minute…")
+    application = create_app(database, static, refresh_minutes=refresh_minutes)
+    address = f"http://127.0.0.1:{port}"
+    typer.secho(f"The app is running at {address}  (Ctrl+C stops it)", fg=typer.colors.GREEN)
+    if open_browser:
+        webbrowser.open(address)
+    # 127.0.0.1 only: the app is for this computer, not for the network it is on.
+    uvicorn.run(application, host="127.0.0.1", port=port, log_level="warning")
+
+
+@app.command()
 def stats(
     exclude_private: bool = typer.Option(False, "--exclude-private/--include-private", help="Leave out private profiles."),
     top: int = typer.Option(10, min=1, help="How many people to list per ranking."),

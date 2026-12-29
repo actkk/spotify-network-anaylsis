@@ -57,7 +57,28 @@ spotify-graph scrape <profile> --login   # reuses the saved session
 ```
 The session is saved to `data/cookies.json`, readable only by your user. Signing in by hand means your password is never written to a file. `--auto-login` fills the form from `.env` instead, which is less safe and breaks whenever Spotify changes its login page.
 
+## The app (best for large networks)
+
+```bash
+pip install -e ".[app]"                      # once: FastAPI, igraph, numpy
+(cd web && npm install && npm run build)     # once: builds the pages (needs Node 20+)
+spotify-graph serve                          # opens http://127.0.0.1:8765
+```
+
+A small server on your own computer reads the database and the browser asks it only for what is on screen, so half a million people open in a few seconds.
+
+- **Everybody at once.** Each dot is a person, coloured by community and drawn with the graphics card. Zoom in and the links, names and pictures of that neighbourhood appear.
+- **Search** by name or by pasting a profile link.
+- **A person's panel** shows mutual follows, followers and following, their friend circles, and a note when Spotify did not show everything.
+- **Routes** between two people: the shortest ones, optionally one step longer, and the ways round a direct link. Routes never pass through bots.
+- **Live while crawling.** The app re-reads the database every 10 minutes when it has grown (`--refresh-minutes`), or when you press "update now".
+
+The server listens on `127.0.0.1` only and never writes to the database. Code: `src/spotify_graph/server` (FastAPI) and `web/` (React, TypeScript, WebGL).
+
 ## Exploring the result
+
+`spotify-graph visualize` writes the same network as one self-contained HTML file instead. It needs nothing running, but gets heavy beyond roughly 100,000 people (`--min-links 2` leaves out the loose ends).
+
 ```bash
 spotify-graph visualize --open     # data/graph.html
 spotify-graph route "Ann" "Bob"     # how Ann reaches Bob: shortest route and other ways

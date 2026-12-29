@@ -20,6 +20,11 @@ __pycache__/
 *.png
 *.html
 !src/**/*.html
+!web/index.html
 
 # OS files
 .DS_Store
+
+# Front end
+web/node_modules/
+src/spotify_graph/server/static/
