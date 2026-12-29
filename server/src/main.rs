@@ -3,7 +3,7 @@
 //! to the database.
 
 mod layout;
-mod louvain;
+mod spread;
 mod network;
 
 use network::{database_size, Grouping, Network};

@@ -79,22 +79,17 @@ A small server on your own computer reads the database and the browser asks it o
 
 ### How people are grouped
 
-Groups are found with the Louvain method: people are moved between groups until as many ties as possible fall inside groups rather than between them. What counts as a tie is your choice, at the bottom of the app:
+Groups are found by **label spreading**. Everybody starts with a label of their own and then, again and again, takes the label that the largest share of their ties carries. Tight groups agree on one label quickly, and labels stop at the thin places between groups. Two additions keep the result useful on a large network: a label's pull weakens as it grows (more firmly for whole groups than for single people), so no group swallows the rest, and the small groups of one round become the single points of the next, so they can join into larger ones; of those rounds, the app keeps the one that leaves the most ties inside groups beyond what chance would give. Label spreading is sensitive to small changes, so the groups can shift when new data is loaded. What counts as a tie is your choice, at the bottom of the app:
 
 | Group by | What a tie is | Good for |
 | --- | --- | --- |
 | Every link counts the same | A follow in either direction, weight 1 | The broad map: who sits in whose audience |
 | Closer ties count more | Mutual follows count double, and each connection two people share adds half again (up to 8) | Communities built on real closeness rather than on one popular account |
 | Only people who follow each other | Mutual follows only, strengthened by shared connections | Likely real friend groups; everybody else is set aside in grey |
+| Unbalanced spreading | Every link, with nothing holding big labels back | Seeing the one large mass and the thousands of small tight groups around it |
+| Core layers | No ties at all: peel away everybody with one connection, then with two, and so on; your layer is the round you fall off in | Telling the dense heart of the network from its fringe, whoever you know |
 
-Two more ways of grouping do not use Louvain at all:
-
-| Group by | How it works | Good for |
-| --- | --- | --- |
-| Label spreading | Everybody takes the label most of their connections carry, again and again until it settles | Thousands of small, tight groups that Louvain merges into bigger ones |
-| Core layers | Peel away everybody with one connection, then with two, and so on; your layer is the round you fall off in | Telling the dense heart of the network from its fringe, whoever you know |
-
-Bots are left out of every grouping. A person's **friend circles** are found the same way, but only among that person's own connections. **Closest people** are ranked by shared connections, where a shared connection who knows few people counts for more than one who knows thousands (Adamic-Adar). A mutual follow can only be seen when both people's lists were read, so the two-way groupings get better the deeper the crawl goes.
+Bots are left out of every grouping. A person's **friend circles** are found by plain label spreading among that person's own connections. **Closest people** are ranked by shared connections, where a shared connection who knows few people counts for more than one who knows thousands (Adamic-Adar). A mutual follow can only be seen when both people's lists were read, so the two-way groupings get better the deeper the crawl goes.
 
 The server listens on `127.0.0.1` only, refuses requests addressed to any other host name, and never writes to the database. Code: `server/` (Rust) and `web/` (plain TypeScript and WebGL, no framework).
 

@@ -5,7 +5,7 @@
 //! undirected version without bots), so a person's neighbours are a slice.
 
 use crate::layout;
-use crate::louvain::louvain;
+use crate::spread::{spread, spread_in_rounds};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -351,12 +351,14 @@ impl Network {
         let groupings = std::thread::scope(|scope| {
             let net = &net;
             let (plain, weighted, friends) = (&plain, &weighted, &friends);
+            // Found by trying values on a network of 580,000 people: enough balance that no group swallows the rest.
+            let (balance, rounds) = (0.25, 6);
             let jobs = vec![
-                scope.spawn(move || net.divide("links", "Every link counts the same (Louvain)", "Groups are found from who is linked to whom. A follow in either direction is one link, and every link counts the same.", plain, None, false)),
-                scope.spawn(move || net.divide("weighted", "Closer ties count more", "Links are weighted: people who follow each other count double, and every connection two people share makes their tie stronger. Groups form around the strong ties.", weighted, None, false)),
-                scope.spawn(move || net.divide("friends", "Only people who follow each other", "Only pairs who follow each other are used, so these are groups of likely real friends. People with no such tie that we could see are set aside in grey.", friends, None, false)),
-                scope.spawn(move || net.divide("labels", "Label spreading (many small groups)", "Everybody takes the label that most of their connections carry, again and again until it settles. No score is optimised. The result is one large mass plus thousands of small, tight groups that Louvain would have merged into bigger ones.", plain, Some(net.spread_labels()), false)),
-                scope.spawn(move || net.divide("cores", "Core layers (how deep in the network)", "People are sorted by how tightly knit their surroundings are, not by who they know. Layer k holds the people who still have k connections after everybody with fewer is peeled away, again and again. High layers are the dense heart of the network, layer 1 is its fringe.", plain, Some(net.core_layers()), true)),
+                scope.spawn(move || net.divide("links", "Every link counts the same", "Groups are found by label spreading: everybody takes the label that the largest share of their links carries, again and again until it settles. Then the small groups found this way are joined into larger ones by the same rule. A follow in either direction is one link, every link counts the same, and a label's pull weakens as it grows so no group swallows the rest.", plain, spread_in_rounds(n, plain, balance, rounds), false)),
+                scope.spawn(move || net.divide("weighted", "Closer ties count more", "The same label spreading, but links are weighted: people who follow each other count double, and every connection two people share makes their tie stronger. Groups form around the strong ties.", weighted, spread_in_rounds(n, weighted, balance, rounds), false)),
+                scope.spawn(move || net.divide("friends", "Only people who follow each other", "Label spreading over pairs who follow each other only, so these are groups of likely real friends. People with no such tie that we could see are set aside in grey.", friends, spread_in_rounds(n, friends, balance, rounds), false)),
+                scope.spawn(move || net.divide("labels", "Unbalanced spreading (one mass, many small groups)", "Plain label spreading with nothing holding the big labels back. The result is one large mass plus thousands of small, tight groups around it.", plain, { let l = spread(n, plain, 0.0); (l.clone(), l) }, false)),
+                scope.spawn(move || net.divide("cores", "Core layers (how deep in the network)", "People are sorted by how tightly knit their surroundings are, not by who they know. Layer k holds the people who still have k connections after everybody with fewer is peeled away, again and again. High layers are the dense heart of the network, layer 1 is its fringe.", plain, { let l = net.core_layers(); (l.clone(), l) }, true)),
             ];
             jobs.into_iter().map(|job| job.join().expect("grouping")).collect::<Vec<_>>()
         });
@@ -390,53 +392,6 @@ impl Network {
             cells[cell_of(&bounds, x, y)].push(i); // best connected first within each cell
         }
         Picture { xy, bounds, cells }
-    }
-
-    /// Label spreading: everybody takes the label most of their connections carry, until it settles.
-    fn spread_labels(&self) -> Vec<u32> {
-        let n = self.ids.len();
-        let mut label: Vec<u32> = (0..n as u32).collect();
-        // A fixed shuffle, so the same data always gives the same groups.
-        let mut order: Vec<u32> = (0..n as u32).filter(|&i| self.degree[i as usize] > 0).collect();
-        let mut state = 0x9E3779B97F4A7C15u64;
-        for k in (1..order.len()).rev() {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            order.swap(k, (state >> 33) as usize % (k + 1));
-        }
-        let mut seen: Vec<u32> = Vec::new();
-        for _ in 0..25 {
-            let mut changed = 0usize;
-            for &i in &order {
-                seen.clear();
-                seen.extend(self.und.row(i).iter().map(|&v| label[v as usize]));
-                seen.sort_unstable();
-                let current = label[i as usize];
-                let (mut best, mut best_count, mut current_count) = (current, 0usize, 0usize);
-                let mut at = 0;
-                while at < seen.len() {
-                    let mut end = at;
-                    while end < seen.len() && seen[end] == seen[at] {
-                        end += 1;
-                    }
-                    if seen[at] == current {
-                        current_count = end - at;
-                    }
-                    if end - at > best_count {
-                        best_count = end - at;
-                        best = seen[at];
-                    }
-                    at = end;
-                }
-                if best != current && best_count > current_count {
-                    label[i as usize] = best;
-                    changed += 1;
-                }
-            }
-            if changed * 2000 < order.len() {
-                break;
-            }
-        }
-        label
     }
 
     /// Core layers: layer k holds the people who still have k connections after
@@ -481,15 +436,9 @@ impl Network {
         degree
     }
 
-    fn divide(&self, key: &'static str, title: &'static str, basis: &'static str, edges: &[(u32, u32, f32)], parts: Option<Vec<u32>>, layers: bool) -> Grouping {
+    fn divide(&self, key: &'static str, title: &'static str, basis: &'static str, edges: &[(u32, u32, f32)], parts: (Vec<u32>, Vec<u32>), layers: bool) -> Grouping {
         let n = self.ids.len();
-        let (mut fine, mut top) = match parts {
-            Some(given) => (given.clone(), given),
-            None => {
-                let levels = louvain(n, edges);
-                (levels[0].clone(), levels[levels.len() - 1].clone())
-            }
-        };
+        let (mut fine, mut top) = parts;
         let raw_top = top.clone();
         let mut touched = vec![false; n];
         let mut total = 0f64;
@@ -770,8 +719,7 @@ impl Network {
         if edges.is_empty() {
             return Vec::new();
         }
-        let levels = louvain(people.len(), &edges);
-        let membership = &levels[levels.len() - 1];
+        let membership = &spread(people.len(), &edges, 0.0);
         let mut inner = vec![0u32; people.len()];
         for &(a, b, _) in &edges {
             inner[a as usize] += 1;
@@ -1207,26 +1155,8 @@ mod tests {
         // Ann, Bob and Cem all know each other: a core of 2. Far hangs on by one link.
         let cores = net.core_layers();
         assert_eq!((cores[at("ann") as usize], cores[at("bob") as usize], cores[at("far") as usize], cores[at("spam") as usize]), (2, 2, 1, 0));
-        let spread = net.spread_labels();
-        assert_eq!(spread[at("ann") as usize], spread[at("bob") as usize]);
         let insights = net.insights(&net.groupings[0]);
         assert_eq!(insights["mostMutual"][0]["count"], 2);
         let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn louvain_separates_two_cliques_joined_by_one_link() {
-        let mut edges = Vec::new();
-        for base in [0u32, 5] {
-            for a in 0..5 {
-                for b in (a + 1)..5 {
-                    edges.push((base + a, base + b, 1.0f32));
-                }
-            }
-        }
-        edges.push((4, 5, 1.0));
-        let levels = louvain(10, &edges);
-        let top = levels.last().unwrap();
-        assert!(top[..5].iter().all(|&c| c == top[0]) && top[5..].iter().all(|&c| c == top[5]) && top[0] != top[5]);
     }
 }
