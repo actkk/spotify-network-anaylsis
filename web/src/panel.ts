@@ -21,7 +21,7 @@ export function groupPanel(group: Group, basis: string, handlers: { onPick: (p: 
     "aside",
     { class: "panel" },
     h("button", { class: "close", "aria-label": "Close", onClick: handlers.onClose }, "×"),
-    h("header", { class: "who" }, h("div", null, h("h2", null, `Group of ${group.size.toLocaleString()} people`), h("p", { class: "hint" }, basis))),
+    h("header", { class: "who" }, h("div", null, h("h2", null, group.label ? `${group.label}: ${group.size.toLocaleString()} people` : `Group of ${group.size.toLocaleString()} people`), h("p", { class: "hint" }, basis))),
     group.linked.length > 0 &&
       h(
         "section",
@@ -35,7 +35,7 @@ export function groupPanel(group: Group, basis: string, handlers: { onPick: (p: 
               "button",
               { class: "circle-head group-row", onClick: () => handlers.onGroup(g.c) },
               h("span", { class: "faces" }, g.people.map((p) => avatar(p, 24))),
-              h("span", { class: "circle-size" }, `${g.size.toLocaleString()} people`, h("small", null, g.people.map((p) => p.name).join(", "))),
+              h("span", { class: "circle-size" }, g.label ? `${g.label} · ${g.size.toLocaleString()}` : `${g.size.toLocaleString()} people`, h("small", null, g.people.map((p) => p.name).join(", "))),
               h("span", { class: "meter", title: `${g.share}% of the outside ties` }, h("i", { style: { width: `${Math.max(4, g.share)}%` } }), h("em", null, `${g.share}%`)),
             ),
           ),

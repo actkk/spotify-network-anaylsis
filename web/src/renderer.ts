@@ -6,8 +6,8 @@ export type LineLayer = "view" | "focus" | "route";
 
 const POINT_VS = `#version 300 es
 in vec2 a_pos; in vec2 a_from; in float a_radius; in vec4 a_color;
-uniform vec2 u_centre; uniform vec2 u_scale; uniform float u_px; uniform float u_min; uniform float u_max; uniform float u_dim; uniform float u_grow; uniform float u_t;
-out vec4 v_color; out float v_size;
+uniform vec2 u_centre; uniform vec2 u_scale; uniform float u_px; uniform float u_min; uniform float u_max; uniform float u_dim; uniform float u_grow; uniform float u_t; uniform float u_glow; uniform float u_twinkle;
+out vec4 v_color; out float v_size; out float v_glow;
 void main() {
   // Each dot sets off a little later than the last, so a change of layout ripples through.
   float lag = fract(sin(float(gl_VertexID) * 12.9898) * 43758.5453);
@@ -16,16 +16,20 @@ void main() {
   vec2 pos = mix(a_from, a_pos, t);
   gl_Position = vec4((pos - u_centre) * u_scale, 0.0, 1.0);
   float size = clamp(a_radius * 2.0 * u_px * u_grow, u_min, u_max);
+  // In the sky, small dots become soft stars that flicker a little.
+  float star = u_glow * (1.0 - smoothstep(9.0, 20.0, size));
+  size *= 1.0 + star * (1.5 + 0.35 * sin(u_twinkle * (1.2 + lag * 2.6) + lag * 60.0));
+  v_glow = star;
   gl_PointSize = size; v_size = size;
   v_color = vec4(a_color.rgb, a_color.a * u_dim);
 }`;
 const POINT_FS = `#version 300 es
 precision mediump float;
-in vec4 v_color; in float v_size; uniform float u_ring; out vec4 o;
+in vec4 v_color; in float v_size; in float v_glow; uniform float u_ring; out vec4 o;
 void main() {
   float d = length(gl_PointCoord - 0.5) * 2.0;
   float edge = clamp(2.0 / v_size, 0.02, 0.9);
-  float alpha = 1.0 - smoothstep(1.0 - edge, 1.0, d);
+  float alpha = mix(1.0 - smoothstep(1.0 - edge, 1.0, d), exp(-d * d * 4.0) * 0.8 * (1.0 - smoothstep(0.8, 1.0, d)), v_glow);
   vec3 colour = v_color.rgb;
   if (u_ring > 0.0 && v_size > 7.0) { colour = mix(colour, vec3(1.0), smoothstep(0.72, 0.8, d) * 0.85); }
   o = vec4(colour, v_color.a * alpha);
@@ -50,6 +54,22 @@ void main() {
   float ring = smoothstep(0.82, 0.9, d) * (1.0 - smoothstep(0.94, 1.0, d));
   o = vec4(u_color, ring * v_fade * 0.75);
   if (o.a < 0.004) discard;
+}`;
+const STAR_VS = `#version 300 es
+in vec3 a_star; uniform vec2 u_shift; uniform float u_dpr; uniform float u_twinkle; out float v_light;
+void main() {
+  vec2 at = fract(a_star.xy + u_shift * (0.25 + a_star.z * 0.75));
+  gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0);
+  float flicker = 0.75 + 0.25 * sin(u_twinkle * (0.6 + a_star.z * 2.4) + a_star.z * 90.0);
+  gl_PointSize = (1.0 + a_star.z * a_star.z * 2.6) * u_dpr;
+  v_light = (0.15 + a_star.z * 0.6) * flicker;
+}`;
+const STAR_FS = `#version 300 es
+precision mediump float;
+in float v_light; out vec4 o;
+void main() {
+  float d = length(gl_PointCoord - 0.5) * 2.0;
+  o = vec4(0.82, 0.88, 1.0, v_light * (1.0 - smoothstep(0.3, 1.0, d)));
 }`;
 const LINE_VS = `#version 300 es
 in vec2 a_from; in vec2 a_to; in vec2 a_corner;
@@ -102,6 +122,10 @@ export class Renderer {
   onSettle: (() => void)[] = [];
   /** How faint everybody else becomes while some people are picked out. */
   dimTo = 0.16;
+  /** Draw the dots as glowing stars over a starry background. */
+  glow = false;
+  private starProgram!: WebGLProgram;
+  private stars!: WebGLVertexArrayObject;
   /** Called when the dots have finished moving to a new layout. */
   onArrive: (() => void)[] = [];
   private gl: WebGL2RenderingContext;
@@ -137,6 +161,22 @@ export class Renderer {
     this.pointProgram = program(gl, POINT_VS, POINT_FS);
     this.lineProgram = program(gl, LINE_VS, LINE_FS);
     this.pulseProgram = program(gl, PULSE_VS, PULSE_FS);
+    this.starProgram = program(gl, STAR_VS, STAR_FS);
+    this.stars = gl.createVertexArray()!;
+    gl.bindVertexArray(this.stars);
+    const sky = new Float32Array(1400 * 3);
+    let seed = 12345;
+    for (let k = 0; k < sky.length; k++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      sky[k] = seed / 4294967296;
+      if (k % 3 === 2) sky[k] = sky[k] ** 3; // most stars are faint
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, sky, gl.STATIC_DRAW);
+    const starAt = gl.getAttribLocation(this.starProgram, "a_star");
+    gl.enableVertexAttribArray(starAt);
+    gl.vertexAttribPointer(starAt, 3, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
     this.maxPoint = (gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) as Float32Array)[1] || 64;
     this.corner = gl.createBuffer()!;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.corner);
@@ -490,7 +530,7 @@ export class Renderer {
       canvas.height = h;
     }
     gl.viewport(0, 0, w, h);
-    gl.clearColor(0.035, 0.043, 0.063, 1);
+    gl.clearColor(...(this.glow ? [0.012, 0.014, 0.03] : [0.035, 0.043, 0.063]) as [number, number, number], 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     const k = this.camera.k * dpr;
     const scale: [number, number] = [(2 * k) / w, (2 * k) / h];
@@ -544,10 +584,25 @@ export class Renderer {
       gl.uniform1f(u("u_grow"), grow);
       gl.uniform1f(u("u_ring"), ring);
       gl.uniform1f(u("u_t"), progress);
+      const sky = this.glow && set === this.base;
+      gl.uniform1f(u("u_glow"), sky ? 1 : 0);
+      gl.uniform1f(u("u_twinkle"), seconds % 1000);
+      if (sky) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       gl.bindVertexArray(set.vao);
       gl.drawArrays(gl.POINTS, 0, set.count);
+      if (sky) gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     };
 
+    if (this.glow) {
+      busy = true;
+      gl.useProgram(this.starProgram);
+      const u = (name: string) => gl.getUniformLocation(this.starProgram, name);
+      gl.uniform2f(u("u_shift"), (-this.camera.x * k * 0.06) / w, (this.camera.y * k * 0.06) / h);
+      gl.uniform1f(u("u_dpr"), dpr);
+      gl.uniform1f(u("u_twinkle"), seconds % 1000);
+      gl.bindVertexArray(this.stars);
+      gl.drawArrays(gl.POINTS, 0, 1400);
+    }
     if (!focused && !travelling) drawLines("view");
     drawPoints(this.base, this.dim, 1.3, 1, 0, t);
     if (!travelling) {

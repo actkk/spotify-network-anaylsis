@@ -1,4 +1,4 @@
-import { api, Brief, Circle, Group, Insights, Meta, Person, Routes, setGrouping, setVersion, Stale, View } from "./api";
+import { api, Brief, Circle, Group, Insights, Meta, Person, Routes, setGrouping, setShape, setVersion, Stale, View } from "./api";
 import { buildColors, isBot } from "./colors";
 import { avatar, h, replace } from "./dom";
 import { Mark, Overlay } from "./overlay";
@@ -17,6 +17,10 @@ const tip = h("div", { class: "tip", hidden: true });
 const side = h("div", { class: "side" });
 const insightsRoot = h("div", { class: "insights-root" });
 const groupSelect = h("select", { class: "select", title: "What the groups and the picture are based on" });
+const SHAPES = [["galaxy", "Shape: universe"], ["bubbles", "Shape: bubbles"]];
+let shapeKey = "galaxy";
+const shapeSelect = h("select", { class: "select", title: "How the groups are drawn" }, SHAPES.map(([value, label]) => h("option", { value }, label)));
+const nebula = h("div", { class: "nebula" });
 const stats = h("div", { class: "bottom-stats" });
 const botsBox = h("input", { type: "checkbox" });
 const botsLabel = h("span", null, " Show bots");
@@ -169,6 +173,8 @@ const stale = () => void load(false);
 
 /** Move every dot to a new place; names and pictures wait until the dots have arrived. */
 function travel(xy: Float32Array) {
+  renderer.glow = shapeKey === "galaxy" && !rings;
+  nebula.hidden = !renderer.glow;
   overlayRoot.classList.add("travelling");
   renderer.setNodes(xy, radii, colours, TRAVEL);
   if (!TRAVEL) overlayRoot.classList.remove("travelling");
@@ -498,6 +504,11 @@ function drawGroupings() {
   if (!meta) return;
   replace(groupSelect, meta.groupings.map((g) => h("option", { value: g.key, selected: g.key === groupKey }, `Group by: ${g.title.toLowerCase()}`)));
 }
+shapeSelect.addEventListener("change", () => {
+  shapeKey = shapeSelect.value;
+  setShape(shapeKey);
+  void load(false, true);
+});
 groupSelect.addEventListener("change", () => {
   groupKey = groupSelect.value;
   void load(false, true);
@@ -564,7 +575,7 @@ function drawInsights() {
             "button",
             { class: "circle-head group-row", onClick: () => void chooseGroup(g.c) },
             h("span", { class: "faces" }, g.people.slice(0, 5).map((p) => avatar(p, 24))),
-            h("span", { class: "circle-size" }, `${g.size.toLocaleString()} people`, h("small", null, g.people.slice(0, 3).map((p) => p.name).join(", "))),
+            h("span", { class: "circle-size" }, g.label ? `${g.label} · ${g.size.toLocaleString()}` : `${g.size.toLocaleString()} people`, h("small", null, g.people.slice(0, 3).map((p) => p.name).join(", "))),
             h("span", { class: "circle-density", title: "Share of the group's ties that stay inside the group" }, `${g.inside}% inside`),
           ),
         ),
@@ -709,6 +720,7 @@ app.append(
     { class: "bottom" },
     stats,
     h("span", { class: "spacer" }),
+    shapeSelect,
     groupSelect,
     h("label", { class: "check" }, botsBox, botsLabel),
     h("button", { class: "ghost", onClick: () => renderer.fitAll(true) }, "Show everything"),
@@ -716,4 +728,5 @@ app.append(
   legend,
   status,
 );
+canvas.after(nebula);
 void load(true);

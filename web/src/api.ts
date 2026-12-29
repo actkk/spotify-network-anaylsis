@@ -21,7 +21,7 @@ export type Person = Brief & {
 };
 export type Route = { people: Brief[]; kinds: ("mutual" | "follows" | "followed")[] };
 export type Routes = { steps: number | null; direct: boolean; routes: Route[] };
-export type GroupingInfo = { key: string; title: string; basis: string; communities: number; lump: number | null; bounds: [number, number, number, number] };
+export type GroupingInfo = { key: string; title: string; basis: string; communities: number; lump: number | null };
 export type Meta = {
   version: number;
   people: number;
@@ -36,7 +36,7 @@ export type Meta = {
   loading: boolean;
 };
 export type Counted = Brief & { count: number };
-export type GroupSummary = { c: number; size: number; read: number; inside: number; people: Brief[] };
+export type GroupSummary = { c: number; label?: string | null; size: number; read: number; inside: number; people: Brief[] };
 export type Bar = { label: string; count: number };
 export type Overview = {
   linkedPeople: number;
@@ -59,14 +59,18 @@ export type Insights = {
   mostMutual: Counted[];
   bridges: Counted[];
 };
-export type LinkedGroup = { c: number; size: number; share: number; people: Brief[] };
-export type Group = { c: number; size: number; people: Brief[]; index: number[]; linked: LinkedGroup[] };
+export type LinkedGroup = { c: number; label?: string | null; size: number; share: number; people: Brief[] };
+export type Group = { c: number; label?: string | null; size: number; people: Brief[]; index: number[]; linked: LinkedGroup[] };
 export type View = { people: { i: number; name: string; avatar: string | null }[]; edges: number[]; count: number | null };
 
 export class Stale extends Error {}
 
 let version = 0;
 let grouping = "links";
+let shape = "galaxy";
+export const setShape = (key: string) => {
+  shape = key;
+};
 export const setVersion = (v: number) => {
   version = v;
 };
@@ -81,7 +85,7 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   return response.json();
 }
 const q = (params: Record<string, string | number>) =>
-  new URLSearchParams({ v: String(version), g: grouping, ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) });
+  new URLSearchParams({ v: String(version), g: grouping, s: shape, ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) });
 
 export const api = {
   meta: () => get<Meta>("/api/meta"),

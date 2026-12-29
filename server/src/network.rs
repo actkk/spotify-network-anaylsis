@@ -78,6 +78,13 @@ fn shared(a: &[u32], b: &[u32]) -> usize {
 }
 
 /// One way of dividing the network into groups, with its own picture.
+/// Where everybody is drawn, with a grid over it to answer "who is on screen".
+pub struct Picture {
+    pub xy: Vec<f32>,
+    pub bounds: [f32; 4],
+    cells: Vec<Vec<u32>>,
+}
+
 pub struct Grouping {
     pub key: &'static str,
     pub title: &'static str,
@@ -87,15 +94,22 @@ pub struct Grouping {
     /// The community that collects everybody this grouping has nothing to say about.
     pub lump: Option<u32>,
     pub modularity: f64,
-    pub xy: Vec<f32>,
-    pub bounds: [f32; 4],
-    cells: Vec<Vec<u32>>,
+    /// The picture as packed bubbles, and as a sky of spiral galaxies.
+    pub map: Picture,
+    pub sky: Picture,
     pub groups: Vec<Value>,
     pub bridges: Vec<(u32, u32)>,
     /// Best-connected members of the larger communities, for showing faces.
     faces: Vec<Vec<u32>>,
+    labels: Vec<Option<String>>,
     /// Weight of the ties between pairs of communities.
     ties: Vec<(u32, u32, f64)>,
+}
+
+impl Grouping {
+    pub fn picture(&self, sky: bool) -> &Picture {
+        if sky { &self.sky } else { &self.map }
+    }
 }
 
 pub struct Network {
@@ -336,10 +350,13 @@ impl Network {
         drop(pairs);
         let groupings = std::thread::scope(|scope| {
             let net = &net;
+            let (plain, weighted, friends) = (&plain, &weighted, &friends);
             let jobs = vec![
-                scope.spawn(move || net.divide("links", "Every link counts the same", "Groups are found from who is linked to whom. A follow in either direction is one link, and every link counts the same.", &plain)),
-                scope.spawn(move || net.divide("weighted", "Closer ties count more", "Links are weighted: people who follow each other count double, and every connection two people share makes their tie stronger. Groups form around the strong ties.", &weighted)),
-                scope.spawn(move || net.divide("friends", "Only people who follow each other", "Only pairs who follow each other are used, so these are groups of likely real friends. People with no such tie that we could see are set aside in grey.", &friends)),
+                scope.spawn(move || net.divide("links", "Every link counts the same (Louvain)", "Groups are found from who is linked to whom. A follow in either direction is one link, and every link counts the same.", plain, None, false)),
+                scope.spawn(move || net.divide("weighted", "Closer ties count more", "Links are weighted: people who follow each other count double, and every connection two people share makes their tie stronger. Groups form around the strong ties.", weighted, None, false)),
+                scope.spawn(move || net.divide("friends", "Only people who follow each other", "Only pairs who follow each other are used, so these are groups of likely real friends. People with no such tie that we could see are set aside in grey.", friends, None, false)),
+                scope.spawn(move || net.divide("labels", "Label spreading (many small groups)", "Everybody takes the label that most of their connections carry, again and again until it settles. No score is optimised. The result is one large mass plus thousands of small, tight groups that Louvain would have merged into bigger ones.", plain, Some(net.spread_labels()), false)),
+                scope.spawn(move || net.divide("cores", "Core layers (how deep in the network)", "People are sorted by how tightly knit their surroundings are, not by who they know. Layer k holds the people who still have k connections after everybody with fewer is peeled away, again and again. High layers are the dense heart of the network, layer 1 is its fringe.", plain, Some(net.core_layers()), true)),
             ];
             jobs.into_iter().map(|job| job.join().expect("grouping")).collect::<Vec<_>>()
         });
@@ -354,11 +371,126 @@ impl Network {
         Ok(net)
     }
 
-    fn divide(&self, key: &'static str, title: &'static str, basis: &'static str, edges: &[(u32, u32, f32)]) -> Grouping {
+    fn picture(&self, xy: Vec<f32>) -> Picture {
         let n = self.ids.len();
-        let levels = louvain(n, edges);
-        let mut fine = levels[0].clone();
-        let mut top = levels[levels.len() - 1].clone();
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for i in 0..n {
+            min_x = min_x.min(xy[2 * i]);
+            max_x = max_x.max(xy[2 * i]);
+            min_y = min_y.min(xy[2 * i + 1]);
+            max_y = max_y.max(xy[2 * i + 1]);
+        }
+        if n == 0 {
+            (min_x, min_y, max_x, max_y) = (0.0, 0.0, 1.0, 1.0);
+        }
+        let bounds = [min_x, min_y, (max_x - min_x).max(1e-6), (max_y - min_y).max(1e-6)];
+        let mut cells: Vec<Vec<u32>> = vec![Vec::new(); GRID * GRID];
+        for &i in &self.by_degree {
+            let (x, y) = (xy[2 * i as usize], xy[2 * i as usize + 1]);
+            cells[cell_of(&bounds, x, y)].push(i); // best connected first within each cell
+        }
+        Picture { xy, bounds, cells }
+    }
+
+    /// Label spreading: everybody takes the label most of their connections carry, until it settles.
+    fn spread_labels(&self) -> Vec<u32> {
+        let n = self.ids.len();
+        let mut label: Vec<u32> = (0..n as u32).collect();
+        // A fixed shuffle, so the same data always gives the same groups.
+        let mut order: Vec<u32> = (0..n as u32).filter(|&i| self.degree[i as usize] > 0).collect();
+        let mut state = 0x9E3779B97F4A7C15u64;
+        for k in (1..order.len()).rev() {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            order.swap(k, (state >> 33) as usize % (k + 1));
+        }
+        let mut seen: Vec<u32> = Vec::new();
+        for _ in 0..25 {
+            let mut changed = 0usize;
+            for &i in &order {
+                seen.clear();
+                seen.extend(self.und.row(i).iter().map(|&v| label[v as usize]));
+                seen.sort_unstable();
+                let current = label[i as usize];
+                let (mut best, mut best_count, mut current_count) = (current, 0usize, 0usize);
+                let mut at = 0;
+                while at < seen.len() {
+                    let mut end = at;
+                    while end < seen.len() && seen[end] == seen[at] {
+                        end += 1;
+                    }
+                    if seen[at] == current {
+                        current_count = end - at;
+                    }
+                    if end - at > best_count {
+                        best_count = end - at;
+                        best = seen[at];
+                    }
+                    at = end;
+                }
+                if best != current && best_count > current_count {
+                    label[i as usize] = best;
+                    changed += 1;
+                }
+            }
+            if changed * 2000 < order.len() {
+                break;
+            }
+        }
+        label
+    }
+
+    /// Core layers: layer k holds the people who still have k connections after
+    /// everybody with fewer has been peeled away, again and again.
+    fn core_layers(&self) -> Vec<u32> {
+        let n = self.ids.len();
+        let mut degree: Vec<u32> = self.degree.clone();
+        let most = degree.iter().cloned().max().unwrap_or(0) as usize;
+        let mut start = vec![0usize; most + 2];
+        for &d in &degree {
+            start[d as usize + 1] += 1;
+        }
+        for d in 0..=most {
+            start[d + 1] += start[d];
+        }
+        let mut place = vec![0usize; n];
+        let mut sorted = vec![0u32; n];
+        let mut next = start.clone();
+        for i in 0..n {
+            place[i] = next[degree[i] as usize];
+            sorted[place[i]] = i as u32;
+            next[degree[i] as usize] += 1;
+        }
+        for at in 0..n {
+            let v = sorted[at];
+            for &u in self.und.row(v) {
+                let (du, dv) = (degree[u as usize], degree[v as usize]);
+                if du > dv {
+                    // Move u to the front of its bin, then shrink its degree by one.
+                    let first = start[du as usize];
+                    let w = sorted[first];
+                    if w != u {
+                        sorted.swap(first, place[u as usize]);
+                        place[w as usize] = place[u as usize];
+                        place[u as usize] = first;
+                    }
+                    start[du as usize] += 1;
+                    degree[u as usize] -= 1;
+                }
+            }
+        }
+        degree
+    }
+
+    fn divide(&self, key: &'static str, title: &'static str, basis: &'static str, edges: &[(u32, u32, f32)], parts: Option<Vec<u32>>, layers: bool) -> Grouping {
+        let n = self.ids.len();
+        let (mut fine, mut top) = match parts {
+            Some(given) => (given.clone(), given),
+            None => {
+                let levels = louvain(n, edges);
+                (levels[0].clone(), levels[levels.len() - 1].clone())
+            }
+        };
+        let raw_top = top.clone();
         let mut touched = vec![false; n];
         let mut total = 0f64;
         for &(a, b, w) in edges {
@@ -433,22 +565,17 @@ impl Network {
         let room: Vec<f32> = (0..n).map(|i| if touched[i] { self.radius[i] } else { self.radius[i] * 0.3 }).collect();
         let xy = layout::compute(&self.degree, &room, &fine, &top_of_fine, tops, &top_links);
 
-        // ---- a grid over the picture, to answer "who is on screen" -------------
-        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for i in 0..n {
-            min_x = min_x.min(xy[2 * i]);
-            max_x = max_x.max(xy[2 * i]);
-            min_y = min_y.min(xy[2 * i + 1]);
-            max_y = max_y.max(xy[2 * i + 1]);
-        }
-        if n == 0 {
-            (min_x, min_y, max_x, max_y) = (0.0, 0.0, 1.0, 1.0);
-        }
-        let bounds = [min_x, min_y, (max_x - min_x).max(1e-6), (max_y - min_y).max(1e-6)];
-        let mut cells: Vec<Vec<u32>> = vec![Vec::new(); GRID * GRID];
-        for &i in &self.by_degree {
-            let (x, y) = (xy[2 * i as usize], xy[2 * i as usize + 1]);
-            cells[cell_of(&bounds, x, y)].push(i); // best connected first within each cell
+        let sky = layout::galaxy(&community, &sizes, lump, &xy, &self.by_degree);
+        let (map, sky) = (self.picture(xy), self.picture(sky));
+        // Layers are named by their number: the higher, the more tightly knit.
+        let mut labels: Vec<Option<String>> = vec![None; tops];
+        if layers {
+            for i in 0..n {
+                let c = community[i] as usize;
+                if labels[c].is_none() && Some(c as u32) != lump {
+                    labels[c] = Some(format!("Layer {}", raw_top[i]));
+                }
+            }
         }
 
         // ---- the groups themselves, and the people who tie groups together --------
@@ -470,6 +597,7 @@ impl Network {
             .map(|c| {
                 json!({
                     "c": c,
+                    "label": labels[c],
                     "size": sizes[c],
                     "read": read[c],
                     "inside": if strength[c] > 0.0 { (2.0 * inside[c] / strength[c] * 100.0).round() } else { 0.0 },
@@ -499,7 +627,7 @@ impl Network {
         bridges.sort_by(|a, b| b.1.cmp(&a.1).then(self.degree[b.0 as usize].cmp(&self.degree[a.0 as usize])).then(a.0.cmp(&b.0)));
         bridges.truncate(30);
 
-        Grouping { key, title, basis, community, sizes, lump, modularity, xy, bounds, cells, groups, bridges, faces: members, ties: top_links }
+        Grouping { key, title, basis, community, sizes, lump, modularity, map, sky, groups, bridges, faces: members, ties: top_links, labels }
     }
 
     // ---- small pieces ------------------------------------------------------------
@@ -519,10 +647,10 @@ impl Network {
     }
 
     /// Positions, dot sizes, community and flags for everybody, as raw little-endian arrays.
-    pub fn binary(&self, g: &Grouping) -> Vec<u8> {
+    pub fn binary(&self, g: &Grouping, sky: bool) -> Vec<u8> {
         let n = self.ids.len();
         let mut out = Vec::with_capacity(n * 15);
-        for v in &g.xy {
+        for v in &g.picture(sky).xy {
             out.extend_from_slice(&v.to_le_bytes());
         }
         for v in &self.radius {
@@ -810,7 +938,8 @@ impl Network {
     }
 
     // ---- what is on screen -----------------------------------------------------------------
-    pub fn view(&self, g: &Grouping, x0: f32, y0: f32, x1: f32, y1: f32) -> Value {
+    pub fn view(&self, g: &Grouping, sky: bool, x0: f32, y0: f32, x1: f32, y1: f32) -> Value {
+        let g = g.picture(sky);
         let label = |i: u32| json!({"i": i, "name": self.names[i as usize], "avatar": self.avatars[i as usize]});
         let inside = |i: u32| {
             let (x, y) = (g.xy[2 * i as usize], g.xy[2 * i as usize + 1]);
@@ -908,11 +1037,13 @@ impl Network {
         let total: f64 = linked.iter().map(|t| t.1).sum();
         json!({
             "c": c,
+            "label": g.labels[c as usize],
             "size": g.sizes[c as usize],
             "people": members.iter().take(200).map(|&i| self.brief(i)).collect::<Vec<_>>(),
             "index": members,
             "linked": linked.iter().take(8).map(|&(other, weight)| json!({
                 "c": other,
+                "label": g.labels[other as usize],
                 "size": g.sizes[other as usize],
                 "share": if total > 0.0 { (weight / total * 100.0).round() } else { 0.0 },
                 "people": g.faces.get(other as usize).map(|f| f.iter().take(3).map(|&i| self.brief(i)).collect::<Vec<_>>()).unwrap_or_default(),
@@ -1033,10 +1164,10 @@ mod tests {
         let at = |id: &str| net.index_of[id];
         assert_eq!((net.ids.len(), net.links), (8, 13)); // the link from an unknown profile is ignored
         assert!(net.bot[at("spam") as usize] && net.degree[at("spam") as usize] == 0);
-        assert_eq!(net.groupings.len(), 3);
+        assert_eq!(net.groupings.len(), 5);
         for g in &net.groupings {
-            assert!(g.xy.iter().all(|v| v.is_finite()));
-            assert_eq!(net.binary(g).len(), 8 * 15);
+            assert!(g.map.xy.iter().chain(g.sky.xy.iter()).all(|v| v.is_finite()));
+            assert_eq!((net.binary(g, false).len(), net.binary(g, true).len()), (8 * 15, 8 * 15));
             assert_eq!(g.sizes.iter().sum::<u32>(), 8);
         }
         // Only pairs who follow each other form groups in the "friends" grouping; the rest are set aside.
@@ -1067,12 +1198,17 @@ mod tests {
         let lengths: std::collections::BTreeSet<usize> = longer["routes"].as_array().unwrap().iter().map(|r| r["people"].as_array().unwrap().len() - 1).collect();
         assert_eq!(lengths.into_iter().collect::<Vec<_>>(), vec![2, 3]);
 
-        let everything = net.view(&net.groupings[0], -1e6, -1e6, 1e6, 1e6);
+        let everything = net.view(&net.groupings[0], true, -1e6, -1e6, 1e6, 1e6);
         assert!(!everything["people"].as_array().unwrap().is_empty());
         let reach = net.reach(at("ann"));
         assert_eq!((reach[at("ann") as usize], reach[at("bob") as usize], reach[at("far") as usize], reach[at("spam") as usize]), (0, 1, 2, 255));
         assert_eq!(net.overview["degrees"][0]["count"], 2); // "far" and "<x>" have one link each
         assert!(net.group(&net.groupings[0], 0)["linked"].is_array());
+        // Ann, Bob and Cem all know each other: a core of 2. Far hangs on by one link.
+        let cores = net.core_layers();
+        assert_eq!((cores[at("ann") as usize], cores[at("bob") as usize], cores[at("far") as usize], cores[at("spam") as usize]), (2, 2, 1, 0));
+        let spread = net.spread_labels();
+        assert_eq!(spread[at("ann") as usize], spread[at("bob") as usize]);
         let insights = net.insights(&net.groupings[0]);
         assert_eq!(insights["mostMutual"][0]["count"], 2);
         let _ = std::fs::remove_file(path);

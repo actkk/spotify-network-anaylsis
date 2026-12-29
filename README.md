@@ -73,6 +73,7 @@ A small server on your own computer reads the database and the browser asks it o
 - **Routes** between two people: the shortest ones, optionally one step longer, and the ways round a direct link. Routes never pass through bots.
 - **Analyses** of the whole network: an overview in numbers and charts (how far apart people are, how many links they have, how big the groups are), the groups and which other groups each is most tied to, the most followed people, the people with the most two-way follows, and the bridges between groups.
 - **Steps from a person.** One click rearranges everybody into rings around a person, one ring for each step away, with the groups as coloured wedges and a count for every ring.
+- **Two looks.** *Universe* draws every group as a spiral galaxy with its best connected people in the bright middle, glowing over a field of stars. *Bubbles* packs the groups as tidy discs. Switch at the bottom of the app.
 - **Movement.** The dots fly from one arrangement to the next, the chosen person pulses and routes flow in their direction. All of it is switched off when your system asks for reduced motion.
 - **Live while crawling.** The app re-reads the database every 10 minutes when it has grown (`--refresh-minutes`), or when you press "update now".
 
@@ -85,6 +86,13 @@ Groups are found with the Louvain method: people are moved between groups until 
 | Every link counts the same | A follow in either direction, weight 1 | The broad map: who sits in whose audience |
 | Closer ties count more | Mutual follows count double, and each connection two people share adds half again (up to 8) | Communities built on real closeness rather than on one popular account |
 | Only people who follow each other | Mutual follows only, strengthened by shared connections | Likely real friend groups; everybody else is set aside in grey |
+
+Two more ways of grouping do not use Louvain at all:
+
+| Group by | How it works | Good for |
+| --- | --- | --- |
+| Label spreading | Everybody takes the label most of their connections carry, again and again until it settles | Thousands of small, tight groups that Louvain merges into bigger ones |
+| Core layers | Peel away everybody with one connection, then with two, and so on; your layer is the round you fall off in | Telling the dense heart of the network from its fringe, whoever you know |
 
 Bots are left out of every grouping. A person's **friend circles** are found the same way, but only among that person's own connections. **Closest people** are ranked by shared connections, where a shared connection who knows few people counts for more than one who knows thousands (Adamic-Adar). A mutual follow can only be seen when both people's lists were read, so the two-way groupings get better the deeper the crawl goes.
 

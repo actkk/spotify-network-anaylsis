@@ -204,3 +204,101 @@ pub fn compute(degree: &[u32], radius: &[f32], fine: &[u32], top_of_fine: &[u32]
     }
     xy
 }
+
+/// A small, repeatable source of random numbers.
+struct Dice(u64);
+impl Dice {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    }
+    /// Roughly bell-shaped, centred on zero.
+    fn bell(&mut self) -> f64 {
+        (self.next() + self.next() + self.next() + self.next() - 2.0) * 1.73
+    }
+}
+
+/// The same communities drawn as a sky: each one a spiral galaxy with its best
+/// connected people in the bright middle, and the people set aside as scattered stars.
+pub fn galaxy(community: &[u32], sizes: &[u32], lump: Option<u32>, map: &[f32], by_degree: &[u32]) -> Vec<f32> {
+    let n = community.len();
+    let tops = sizes.len();
+    let mut centre = vec![[0f64; 2]; tops];
+    for i in 0..n {
+        let c = community[i] as usize;
+        centre[c][0] += map[2 * i] as f64;
+        centre[c][1] += map[2 * i + 1] as f64;
+    }
+    let size_of = |c: usize| 2.1 * (sizes[c] as f64).sqrt() + 3.0;
+    let mut extent = 1f64;
+    for c in 0..tops {
+        let m = sizes[c].max(1) as f64;
+        centre[c] = [centre[c][0] / m, centre[c][1] / m];
+        if Some(c as u32) != lump {
+            extent = extent.max((centre[c][0].powi(2) + centre[c][1].powi(2)).sqrt());
+        }
+    }
+    // The map is a round disc; the sky is stretched and bent into a drifting band instead.
+    let warp = |x: f64, y: f64| (x * 2.3, y * 1.25 + 0.42 * extent * (x / extent * 2.2).sin());
+    for c in 0..tops {
+        let (x, y) = warp(centre[c][0], centre[c][1]);
+        centre[c] = [x, y];
+    }
+    let mut rank = vec![0u32; tops];
+    let mut xy = vec![0f32; n * 2];
+    let mut dust = Dice(7);
+    for &person in by_degree {
+        let i = person as usize;
+        let c = community[i] as usize;
+        let k = rank[c];
+        rank[c] += 1;
+        if Some(c as u32) == lump {
+            // Stars between the galaxies, thinning out with no edge at all.
+            let (x, y) = warp(dust.bell() * extent * 0.62, dust.bell() * extent * 0.62);
+            xy[2 * i] = x as f32;
+            xy[2 * i + 1] = y as f32;
+            continue;
+        }
+        let m = sizes[c] as f64;
+        let size = size_of(c);
+        // What kind of galaxy this is depends only on the community, so it never changes shape.
+        let mut kind = Dice(0xC0FFEE ^ ((c as u64 + 1) * 0x9E3779B1));
+        let arms = if m < 60.0 { 0.0 } else if m < 1500.0 { 2.0 } else { 2.0 + (kind.next() * 3.0).floor() };
+        let turn = if kind.next() < 0.5 { -1.0 } else { 1.0 } * (2.2 + kind.next() * 2.2);
+        let squash = 0.5 + kind.next() * 0.5;
+        let tilt = kind.next() * 2.0 * PI;
+        let mut dice = Dice((c as u64) << 32 | k as u64);
+        let share = k as f64 / m;
+        let (mut x, mut y);
+        if arms == 0.0 {
+            let r = size * 0.55 * share.sqrt();
+            let a = dice.next() * 2.0 * PI;
+            (x, y) = (r * a.cos() + dice.bell() * 0.6, r * a.sin() + dice.bell() * 0.6);
+        } else if share < 0.16 {
+            // The bright middle: the best connected people.
+            let r = size * 0.17 * (share / 0.16).sqrt();
+            let a = dice.next() * 2.0 * PI;
+            (x, y) = (r * a.cos(), r * a.sin());
+        } else if dice.next() < 0.12 {
+            // A thin haze around the whole galaxy.
+            let r = size * dice.next().sqrt();
+            let a = dice.next() * 2.0 * PI;
+            (x, y) = (r * a.cos(), r * a.sin());
+        } else {
+            let t = ((share - 0.16) / 0.84 * 0.8 + dice.next() * 0.2).min(1.0);
+            let arm = (dice.next() * arms).floor();
+            let r = size * (0.14 + 0.86 * t);
+            let a = arm * 2.0 * PI / arms + turn * t + dice.bell() * (0.3 - 0.14 * t);
+            (x, y) = (r * a.cos() + dice.bell() * size * 0.015, r * a.sin() + dice.bell() * size * 0.015);
+        }
+        y *= squash;
+        let (sin, cos) = tilt.sin_cos();
+        (x, y) = (x * cos - y * sin, x * sin + y * cos);
+        xy[2 * i] = (centre[c][0] + x) as f32;
+        xy[2 * i + 1] = (centre[c][1] + y) as f32;
+    }
+    xy
+}

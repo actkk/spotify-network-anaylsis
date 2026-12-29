@@ -90,7 +90,7 @@ fn api(state: &State, method: &Method, path: &str, params: &HashMap<String, Stri
             .iter()
             .map(|g| {
                 json!({"key": g.key, "title": g.title, "basis": g.basis, "communities": g.sizes.len() - g.lump.map_or(0, |_| 1),
-                       "lump": g.lump, "bounds": g.bounds})
+                       "lump": g.lump})
             })
             .collect();
         return Reply::json(json!({
@@ -120,9 +120,10 @@ fn api(state: &State, method: &Method, path: &str, params: &HashMap<String, Stri
         },
         None => &net.groupings[0],
     };
+    let sky = params.get("s").map_or(false, |s| s == "galaxy");
     let person = |text: &str| text.parse::<u32>().ok().filter(|&i| (i as usize) < net.ids.len());
     match path {
-        "/api/nodes.bin" => Reply { status: 200, kind: "application/octet-stream", body: net.binary(grouping), cache: false },
+        "/api/nodes.bin" => Reply { status: 200, kind: "application/octet-stream", body: net.binary(grouping, sky), cache: false },
         "/api/search" => {
             let text = params.get("q").map(|q| q.chars().take(200).collect::<String>()).unwrap_or_default();
             Reply::json(json!({"people": net.search(&text, 20)}))
@@ -137,7 +138,7 @@ fn api(state: &State, method: &Method, path: &str, params: &HashMap<String, Stri
         },
         "/api/view" => match (number::<f32>(params, "x0"), number::<f32>(params, "y0"), number::<f32>(params, "x1"), number::<f32>(params, "y1")) {
             (Some(x0), Some(y0), Some(x1), Some(y1)) if x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite() => {
-                Reply::json(net.view(grouping, x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)))
+                Reply::json(net.view(grouping, sky, x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)))
             }
             _ => Reply::error(400, "A box needs x0, y0, x1 and y1."),
         },
