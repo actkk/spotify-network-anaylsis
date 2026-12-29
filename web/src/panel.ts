@@ -16,12 +16,31 @@ export function personRow(person: Brief, onPick: (p: Brief) => void, note?: stri
 }
 
 /** One group of the whole network. */
-export function groupPanel(group: Group, basis: string, handlers: { onPick: (p: Brief) => void; onClose: () => void }): HTMLElement {
+export function groupPanel(group: Group, basis: string, handlers: { onPick: (p: Brief) => void; onGroup: (c: number) => void; onClose: () => void }): HTMLElement {
   return h(
     "aside",
     { class: "panel" },
     h("button", { class: "close", "aria-label": "Close", onClick: handlers.onClose }, "×"),
     h("header", { class: "who" }, h("div", null, h("h2", null, `Group of ${group.size.toLocaleString()} people`), h("p", { class: "hint" }, basis))),
+    group.linked.length > 0 &&
+      h(
+        "section",
+        null,
+        h("h3", null, "Most tied to these groups ", h("small", null, "share of this group's outside ties")),
+        h(
+          "div",
+          { class: "list" },
+          group.linked.map((g) =>
+            h(
+              "button",
+              { class: "circle-head group-row", onClick: () => handlers.onGroup(g.c) },
+              h("span", { class: "faces" }, g.people.map((p) => avatar(p, 24))),
+              h("span", { class: "circle-size" }, `${g.size.toLocaleString()} people`, h("small", null, g.people.map((p) => p.name).join(", "))),
+              h("span", { class: "meter", title: `${g.share}% of the outside ties` }, h("i", { style: { width: `${Math.max(4, g.share)}%` } }), h("em", null, `${g.share}%`)),
+            ),
+          ),
+        ),
+      ),
     h(
       "section",
       null,
@@ -41,6 +60,7 @@ type PersonHandlers = {
   onClose: () => void;
   onRoute: () => void;
   onCircle: (c: Circle | null) => void;
+  onRings: () => void;
 };
 
 /** Everything known about one person. */
@@ -147,6 +167,7 @@ export function personPanel(person: Person, handlers: PersonHandlers): HTMLEleme
       h("button", { class: "primary", onClick: handlers.onRoute }, "Find a route to someone"),
       h("a", { class: "button", href: person.url, target: "_blank", rel: "noopener noreferrer" }, "Open on Spotify"),
     ),
+    h("button", { class: "ghost wide", onClick: handlers.onRings, title: "Redraw the whole network as rings around this person" }, "◎  Arrange everybody by steps from here"),
     person.gaps.length > 0 && h("div", { class: "notice" }, h("b", null, "Not everything is shown"), person.gaps.map((gap) => h("p", null, gap))),
     person.bot &&
       h(

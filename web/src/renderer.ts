@@ -5,11 +5,16 @@ export type Camera = { x: number; y: number; k: number }; // k = screen pixels p
 export type LineLayer = "view" | "focus" | "route";
 
 const POINT_VS = `#version 300 es
-in vec2 a_pos; in float a_radius; in vec4 a_color;
-uniform vec2 u_centre; uniform vec2 u_scale; uniform float u_px; uniform float u_min; uniform float u_max; uniform float u_dim; uniform float u_grow;
+in vec2 a_pos; in vec2 a_from; in float a_radius; in vec4 a_color;
+uniform vec2 u_centre; uniform vec2 u_scale; uniform float u_px; uniform float u_min; uniform float u_max; uniform float u_dim; uniform float u_grow; uniform float u_t;
 out vec4 v_color; out float v_size;
 void main() {
-  gl_Position = vec4((a_pos - u_centre) * u_scale, 0.0, 1.0);
+  // Each dot sets off a little later than the last, so a change of layout ripples through.
+  float lag = fract(sin(float(gl_VertexID) * 12.9898) * 43758.5453);
+  float t = clamp(u_t * 1.4 - lag * 0.4, 0.0, 1.0);
+  t = t * t * (3.0 - 2.0 * t);
+  vec2 pos = mix(a_from, a_pos, t);
+  gl_Position = vec4((pos - u_centre) * u_scale, 0.0, 1.0);
   float size = clamp(a_radius * 2.0 * u_px * u_grow, u_min, u_max);
   gl_PointSize = size; v_size = size;
   v_color = vec4(a_color.rgb, a_color.a * u_dim);
@@ -26,21 +31,46 @@ void main() {
   o = vec4(colour, v_color.a * alpha);
   if (o.a < 0.004) discard;
 }`;
+// A ring that keeps spreading out from the chosen people.
+const PULSE_VS = `#version 300 es
+in vec2 a_pos; in float a_radius;
+uniform vec2 u_centre; uniform vec2 u_scale; uniform float u_px; uniform float u_phase; uniform float u_dpr; uniform float u_max;
+out float v_fade;
+void main() {
+  gl_Position = vec4((a_pos - u_centre) * u_scale, 0.0, 1.0);
+  float body = max(a_radius * 2.0 * u_px, 40.0 * u_dpr);
+  float size = min(body + u_phase * 70.0 * u_dpr, u_max);
+  gl_PointSize = size; v_fade = 1.0 - u_phase;
+}`;
+const PULSE_FS = `#version 300 es
+precision mediump float;
+in float v_fade; uniform vec3 u_color; out vec4 o;
+void main() {
+  float d = length(gl_PointCoord - 0.5) * 2.0;
+  float ring = smoothstep(0.82, 0.9, d) * (1.0 - smoothstep(0.94, 1.0, d));
+  o = vec4(u_color, ring * v_fade * 0.75);
+  if (o.a < 0.004) discard;
+}`;
 const LINE_VS = `#version 300 es
 in vec2 a_from; in vec2 a_to; in vec2 a_corner;
 uniform vec2 u_centre; uniform vec2 u_scale; uniform vec2 u_pixel; uniform float u_width;
-out float v_across;
+out float v_across; out float v_along;
 void main() {
   vec2 from = (a_from - u_centre) * u_scale; vec2 to = (a_to - u_centre) * u_scale;
   vec2 dir = (to - from) / u_pixel; float len = max(length(dir), 1e-6);
   vec2 normal = vec2(-dir.y, dir.x) / len;
   vec2 at = mix(from, to, a_corner.x) + normal * a_corner.y * u_width * 0.5 * u_pixel;
-  v_across = a_corner.y; gl_Position = vec4(at, 0.0, 1.0);
+  v_across = a_corner.y; v_along = a_corner.x * len; gl_Position = vec4(at, 0.0, 1.0);
 }`;
 const LINE_FS = `#version 300 es
 precision mediump float;
-in float v_across; uniform vec4 u_color; out vec4 o;
-void main() { o = vec4(u_color.rgb, u_color.a * (1.0 - smoothstep(0.55, 1.0, abs(v_across)))); }`;
+in float v_across; in float v_along; uniform vec4 u_color; uniform float u_flow; uniform float u_time; out vec4 o;
+void main() {
+  float alpha = u_color.a * (1.0 - smoothstep(0.55, 1.0, abs(v_across)));
+  // Light running along the line, in the direction of travel.
+  if (u_flow > 0.0) { alpha *= 0.4 + 0.6 * smoothstep(0.35, 0.65, fract((v_along - u_time * 90.0 * u_flow) / (46.0 * u_flow))); }
+  o = vec4(u_color.rgb, alpha);
+}`;
 
 function program(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram {
   const make = (type: number, source: string) => {
@@ -59,7 +89,7 @@ function program(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgr
 }
 
 type PointSet = { vao: WebGLVertexArrayObject; count: number; buffers: WebGLBuffer[] };
-type LineSet = { vao: WebGLVertexArrayObject; count: number; buffer: WebGLBuffer; color: number[]; width: number };
+type LineSet = { vao: WebGLVertexArrayObject; count: number; buffer: WebGLBuffer; color: number[]; width: number; flow: boolean };
 
 const GRID = 256;
 
@@ -70,9 +100,20 @@ export class Renderer {
   count = 0;
   onCamera: (() => void)[] = [];
   onSettle: (() => void)[] = [];
+  /** How faint everybody else becomes while some people are picked out. */
+  dimTo = 0.16;
+  /** Called when the dots have finished moving to a new layout. */
+  onArrive: (() => void)[] = [];
   private gl: WebGL2RenderingContext;
   private pointProgram: WebGLProgram;
   private lineProgram: WebGLProgram;
+  private pulseProgram: WebGLProgram;
+  private pulse: { vao: WebGLVertexArrayObject; buffers: WebGLBuffer[]; count: number } | null = null;
+  private from: Float32Array = new Float32Array(0);
+  private morphStart = 0;
+  private morphMs = 0;
+  private dim = 1;
+  private lastPaint = 0;
   private base: PointSet | null = null;
   private bright: PointSet | null = null;
   private lines: Partial<Record<LineLayer, LineSet>> = {};
@@ -95,6 +136,7 @@ export class Renderer {
     this.gl = gl;
     this.pointProgram = program(gl, POINT_VS, POINT_FS);
     this.lineProgram = program(gl, LINE_VS, LINE_FS);
+    this.pulseProgram = program(gl, PULSE_VS, PULSE_FS);
     this.maxPoint = (gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) as Float32Array)[1] || 64;
     this.corner = gl.createBuffer()!;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.corner);
@@ -105,12 +147,24 @@ export class Renderer {
   }
 
   // ---- data -------------------------------------------------------------
-  setNodes(xy: Float32Array, radius: Float32Array, colors: Uint8Array) {
+  /**
+   * Give the picture its people. With the same number of people as before the dots
+   * travel from where they were; otherwise they spread out from the middle.
+   */
+  setNodes(xy: Float32Array, radius: Float32Array, colors: Uint8Array, ms = 1300) {
+    if (this.xy.length === xy.length && this.count) {
+      this.from = this.xy;
+    } else {
+      this.from = new Float32Array(xy.length);
+      for (let k = 0; k < xy.length; k++) this.from[k] = xy[k] * 0.04;
+    }
+    this.morphStart = performance.now();
+    this.morphMs = ms;
     this.xy = xy;
     this.radius = radius;
     this.count = radius.length;
     this.colors = colors;
-    this.base = this.points(xy, radius, colors, this.base);
+    this.base = this.points(xy, radius, colors, this.base, this.from);
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, maxR = 0;
     for (let i = 0; i < this.count; i++) {
       const x = xy[2 * i], y = xy[2 * i + 1];
@@ -171,7 +225,7 @@ export class Renderer {
   }
 
   /** Straight links between pairs of people: `pairs` is [a0, b0, a1, b1, ...]. */
-  setLines(layer: LineLayer, pairs: ArrayLike<number> | null, color: number[] = [1, 1, 1, 0.3], width = 1) {
+  setLines(layer: LineLayer, pairs: ArrayLike<number> | null, color: number[] = [1, 1, 1, 0.3], width = 1, flow = false) {
     const gl = this.gl;
     const old = this.lines[layer];
     if (!pairs || !pairs.length) {
@@ -210,13 +264,53 @@ export class Renderer {
     gl.enableVertexAttribArray(corner);
     gl.vertexAttribPointer(corner, 2, gl.FLOAT, false, 0, 0);
     gl.bindVertexArray(null);
-    this.lines[layer] = { vao, buffer, count: segments, color, width };
+    this.lines[layer] = { vao, buffer, count: segments, color, width, flow };
     this.draw();
   }
 
-  private points(xy: Float32Array, radius: Float32Array, colors: Uint8Array, old: PointSet | null): PointSet {
+  /** People to draw spreading rings around (the chosen person, the ends of a route). */
+  setPulse(indices: ArrayLike<number> | null) {
     const gl = this.gl;
-    const set = old ?? { vao: gl.createVertexArray()!, count: 0, buffers: [gl.createBuffer()!, gl.createBuffer()!, gl.createBuffer()!] };
+    if (!indices || !indices.length) {
+      if (this.pulse) {
+        gl.deleteVertexArray(this.pulse.vao);
+        this.pulse.buffers.forEach((b) => gl.deleteBuffer(b));
+        this.pulse = null;
+      }
+      this.draw();
+      return;
+    }
+    const n = indices.length;
+    const xy = new Float32Array(n * 2), radius = new Float32Array(n);
+    for (let j = 0; j < n; j++) {
+      xy[2 * j] = this.xy[2 * indices[j]];
+      xy[2 * j + 1] = this.xy[2 * indices[j] + 1];
+      radius[j] = this.radius[indices[j]];
+    }
+    const set = this.pulse ?? { vao: gl.createVertexArray()!, buffers: [gl.createBuffer()!, gl.createBuffer()!], count: 0 };
+    gl.bindVertexArray(set.vao);
+    const bind = (buffer: WebGLBuffer, data: Float32Array, name: string, size: number) => {
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+      const location = gl.getAttribLocation(this.pulseProgram, name);
+      gl.enableVertexAttribArray(location);
+      gl.vertexAttribPointer(location, size, gl.FLOAT, false, 0, 0);
+    };
+    bind(set.buffers[0], xy, "a_pos", 2);
+    bind(set.buffers[1], radius, "a_radius", 1);
+    gl.bindVertexArray(null);
+    set.count = n;
+    this.pulse = set;
+    this.draw();
+  }
+
+  get moving(): boolean {
+    return this.morphMs > 0;
+  }
+
+  private points(xy: Float32Array, radius: Float32Array, colors: Uint8Array, old: PointSet | null, from: Float32Array = xy): PointSet {
+    const gl = this.gl;
+    const set = old ?? { vao: gl.createVertexArray()!, count: 0, buffers: [gl.createBuffer()!, gl.createBuffer()!, gl.createBuffer()!, gl.createBuffer()!] };
     gl.bindVertexArray(set.vao);
     const bind = (buffer: WebGLBuffer, data: ArrayBufferView, name: string, size: number, type: number, normalised: boolean) => {
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -228,6 +322,7 @@ export class Renderer {
     bind(set.buffers[0], xy, "a_pos", 2, gl.FLOAT, false);
     bind(set.buffers[1], radius, "a_radius", 1, gl.FLOAT, false);
     bind(set.buffers[2], colors, "a_color", 4, gl.UNSIGNED_BYTE, true);
+    bind(set.buffers[3], from, "a_from", 2, gl.FLOAT, false);
     gl.bindVertexArray(null);
     set.count = radius.length;
     return set;
@@ -399,7 +494,26 @@ export class Renderer {
     gl.clear(gl.COLOR_BUFFER_BIT);
     const k = this.camera.k * dpr;
     const scale: [number, number] = [(2 * k) / w, (2 * k) / h];
-    const focused = !!this.bright;
+    const now = performance.now();
+    const seconds = now / 1000;
+    const elapsed = Math.min(now - (this.lastPaint || now), 100);
+    this.lastPaint = now;
+    let t = 1;
+    if (this.morphMs > 0) {
+      t = Math.min(1, (now - this.morphStart) / this.morphMs);
+      if (t >= 1) {
+        this.morphMs = 0;
+        this.from = this.xy;
+        setTimeout(() => this.onArrive.forEach((f) => f()), 0);
+      }
+    }
+    const travelling = t < 1;
+    const focused = !!this.bright && !travelling;
+    // Everybody else fades down (and back up) instead of switching at once.
+    const target = focused ? this.dimTo : 1;
+    this.dim += (target - this.dim) * Math.min(1, elapsed / 140);
+    if (Math.abs(target - this.dim) < 0.004) this.dim = target;
+    let busy = travelling || this.dim !== target;
 
     const drawLines = (layer: LineLayer) => {
       const set = this.lines[layer];
@@ -411,10 +525,13 @@ export class Renderer {
       gl.uniform2f(u("u_pixel"), 2 / w, 2 / h);
       gl.uniform1f(u("u_width"), (set.width + 1) * dpr);
       gl.uniform4fv(u("u_color"), set.color);
+      gl.uniform1f(u("u_flow"), set.flow ? dpr : 0);
+      gl.uniform1f(u("u_time"), seconds % 1000);
+      if (set.flow) busy = true;
       gl.bindVertexArray(set.vao);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, set.count);
     };
-    const drawPoints = (set: PointSet | null, dim: number, min: number, grow: number, ring: number) => {
+    const drawPoints = (set: PointSet | null, dim: number, min: number, grow: number, ring: number, progress: number) => {
       if (!set || !set.count) return;
       gl.useProgram(this.pointProgram);
       const u = (name: string) => gl.getUniformLocation(this.pointProgram, name);
@@ -426,15 +543,35 @@ export class Renderer {
       gl.uniform1f(u("u_dim"), dim);
       gl.uniform1f(u("u_grow"), grow);
       gl.uniform1f(u("u_ring"), ring);
+      gl.uniform1f(u("u_t"), progress);
       gl.bindVertexArray(set.vao);
       gl.drawArrays(gl.POINTS, 0, set.count);
     };
 
-    if (!focused) drawLines("view");
-    drawPoints(this.base, focused ? 0.16 : 1, 1.3, 1, 0);
-    drawLines("focus");
-    drawLines("route");
-    drawPoints(this.bright, 1, 4.5, 1.15, 1);
+    if (!focused && !travelling) drawLines("view");
+    drawPoints(this.base, this.dim, 1.3, 1, 0, t);
+    if (!travelling) {
+      drawLines("focus");
+      drawLines("route");
+      drawPoints(this.bright, 1, 4.5, 1.15, 1, 1);
+      if (this.pulse) {
+        busy = true;
+        gl.useProgram(this.pulseProgram);
+        const u = (name: string) => gl.getUniformLocation(this.pulseProgram, name);
+        gl.uniform2f(u("u_centre"), this.camera.x, this.camera.y);
+        gl.uniform2f(u("u_scale"), scale[0], scale[1]);
+        gl.uniform1f(u("u_px"), k);
+        gl.uniform1f(u("u_dpr"), dpr);
+        gl.uniform1f(u("u_max"), this.maxPoint);
+        gl.uniform3f(u("u_color"), 0.36, 0.93, 0.6);
+        gl.bindVertexArray(this.pulse.vao);
+        for (const offset of [0, 0.5]) {
+          gl.uniform1f(u("u_phase"), (seconds / 1.8 + offset) % 1);
+          gl.drawArrays(gl.POINTS, 0, this.pulse.count);
+        }
+      }
+    }
+    if (busy) this.draw(); // keep the animation running
     gl.bindVertexArray(null);
   }
 }

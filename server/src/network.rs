@@ -92,6 +92,10 @@ pub struct Grouping {
     cells: Vec<Vec<u32>>,
     pub groups: Vec<Value>,
     pub bridges: Vec<(u32, u32)>,
+    /// Best-connected members of the larger communities, for showing faces.
+    faces: Vec<Vec<u32>>,
+    /// Weight of the ties between pairs of communities.
+    ties: Vec<(u32, u32, f64)>,
 }
 
 pub struct Network {
@@ -127,6 +131,7 @@ pub struct Network {
     pub bots: usize,
     top_followed: Vec<u32>,
     top_mutual: Vec<u32>,
+    overview: Value,
 }
 
 pub fn database_size(path: &str) -> rusqlite::Result<(i64, i64)> {
@@ -325,6 +330,7 @@ impl Network {
             pairs: pairs.len(),
             top_followed: Vec::new(),
             top_mutual: Vec::new(),
+            overview: Value::Null,
         };
         drop(directed);
         drop(pairs);
@@ -344,6 +350,7 @@ impl Network {
         net.top_followed = order.iter().cloned().take(30).collect();
         order.sort_by(|&a, &b| net.mutual[b as usize].cmp(&net.mutual[a as usize]).then(a.cmp(&b)));
         net.top_mutual = order.iter().cloned().take(30).filter(|&i| net.mutual[i as usize] > 0).collect();
+        net.overview = net.survey();
         Ok(net)
     }
 
@@ -492,7 +499,7 @@ impl Network {
         bridges.sort_by(|a, b| b.1.cmp(&a.1).then(self.degree[b.0 as usize].cmp(&self.degree[a.0 as usize])).then(a.0.cmp(&b.0)));
         bridges.truncate(30);
 
-        Grouping { key, title, basis, community, sizes, lump, modularity, xy, bounds, cells, groups, bridges }
+        Grouping { key, title, basis, community, sizes, lump, modularity, xy, bounds, cells, groups, bridges, faces: members, ties: top_links }
     }
 
     // ---- small pieces ------------------------------------------------------------
@@ -858,7 +865,18 @@ impl Network {
             entry[key] = json!(value);
             entry
         };
+        let size_labels = ["3–10", "11–50", "51–200", "201–1,000", "1,001–10,000", "over 10,000"];
+        let mut size_counts = [0u32; 6];
+        for (c, &size) in g.sizes.iter().enumerate() {
+            if Some(c as u32) == g.lump || size < 3 {
+                continue;
+            }
+            let bucket = match size { 0..=10 => 0, 11..=50 => 1, 51..=200 => 2, 201..=1000 => 3, 1001..=10000 => 4, _ => 5 };
+            size_counts[bucket] += 1;
+        }
         json!({
+            "overview": self.overview,
+            "groupSizes": size_labels.iter().zip(size_counts.iter()).map(|(label, count)| json!({"label": label, "count": count})).collect::<Vec<_>>(),
             "groups": g.groups,
             "groupCount": g.sizes.len() - g.lump.map_or(0, |_| 1),
             "setAside": g.lump.map_or(0, |c| g.sizes[c as usize]),
@@ -879,11 +897,83 @@ impl Network {
                 }
             }
         }
+        let mut linked: Vec<(u32, f64)> = g
+            .ties
+            .iter()
+            .filter(|t| t.0 == c || t.1 == c)
+            .map(|t| (if t.0 == c { t.1 } else { t.0 }, t.2))
+            .filter(|t| Some(t.0) != g.lump)
+            .collect();
+        linked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+        let total: f64 = linked.iter().map(|t| t.1).sum();
         json!({
             "c": c,
             "size": g.sizes[c as usize],
             "people": members.iter().take(200).map(|&i| self.brief(i)).collect::<Vec<_>>(),
             "index": members,
+            "linked": linked.iter().take(8).map(|&(other, weight)| json!({
+                "c": other,
+                "size": g.sizes[other as usize],
+                "share": if total > 0.0 { (weight / total * 100.0).round() } else { 0.0 },
+                "people": g.faces.get(other as usize).map(|f| f.iter().take(3).map(|&i| self.brief(i)).collect::<Vec<_>>()).unwrap_or_default(),
+            })).collect::<Vec<_>>(),
+        })
+    }
+}
+
+impl Network {
+    /// How many steps everybody is from one person (255 = cannot be reached), one byte each.
+    pub fn reach(&self, from: u32) -> Vec<u8> {
+        self.distances(from, None).into_iter().map(|d| d.min(255) as u8).collect()
+    }
+
+    /// Numbers about the network as a whole. The slower ones are measured on a sample.
+    fn survey(&self) -> Value {
+        let n = self.ids.len();
+        let labels = ["1", "2", "3–5", "6–10", "11–50", "51–200", "over 200"];
+        let mut counts = [0u32; 7];
+        let mut linked = 0u64;
+        for i in 0..n {
+            let d = self.degree[i];
+            if d == 0 {
+                continue;
+            }
+            linked += 1;
+            counts[match d { 1 => 0, 2 => 1, 3..=5 => 2, 6..=10 => 3, 11..=50 => 4, 51..=200 => 5, _ => 6 }] += 1;
+        }
+        // Steps between people, measured from a spread of starting points.
+        let starts: Vec<u32> = (0..24).filter_map(|k| (k * n / 24..n).map(|i| i as u32).find(|&i| self.degree[i as usize] >= 2)).collect();
+        let mut steps = [0u64; 12];
+        let (mut reached, mut sum) = (0u64, 0u64);
+        for &from in &starts {
+            for d in self.distances(from, None) {
+                if d != 0 && d != u32::MAX {
+                    steps[(d as usize).min(11)] += 1;
+                    reached += 1;
+                    sum += d as u64;
+                }
+            }
+        }
+        let farthest = (1..12).rev().find(|&d| steps[d] > 0).unwrap_or(1);
+        // How often two of a person's connections are also connected to each other.
+        let candidates: Vec<u32> = (0..n as u32).filter(|&i| (2..=300).contains(&self.degree[i as usize])).collect();
+        let stride = (candidates.len() / 3000).max(1);
+        let (mut closed, mut sampled) = (0f64, 0u32);
+        for &i in candidates.iter().step_by(stride) {
+            let row = self.und.row(i);
+            let among: usize = row.iter().map(|&v| shared(row, self.und.row(v))).sum();
+            closed += among as f64 / (row.len() * (row.len() - 1)) as f64;
+            sampled += 1;
+        }
+        json!({
+            "linkedPeople": linked,
+            "averageLinks": if linked > 0 { (self.pairs as f64 * 2.0 / linked as f64 * 10.0).round() / 10.0 } else { 0.0 },
+            "degrees": labels.iter().zip(counts.iter()).map(|(label, count)| json!({"label": label, "count": count})).collect::<Vec<_>>(),
+            "steps": (1..=farthest).map(|d| json!({"label": if d == 11 { "11+".to_string() } else { d.to_string() }, "count": steps[d]})).collect::<Vec<_>>(),
+            "averageSteps": if reached > 0 { (sum as f64 / reached as f64 * 10.0).round() / 10.0 } else { 0.0 },
+            "stepSamples": starts.len(),
+            "clustering": if sampled > 0 { (closed / sampled as f64 * 100.0).round() } else { 0.0 },
+            "clusteringSamples": sampled,
         })
     }
 }
@@ -979,6 +1069,10 @@ mod tests {
 
         let everything = net.view(&net.groupings[0], -1e6, -1e6, 1e6, 1e6);
         assert!(!everything["people"].as_array().unwrap().is_empty());
+        let reach = net.reach(at("ann"));
+        assert_eq!((reach[at("ann") as usize], reach[at("bob") as usize], reach[at("far") as usize], reach[at("spam") as usize]), (0, 1, 2, 255));
+        assert_eq!(net.overview["degrees"][0]["count"], 2); // "far" and "<x>" have one link each
+        assert!(net.group(&net.groupings[0], 0)["linked"].is_array());
         let insights = net.insights(&net.groupings[0]);
         assert_eq!(insights["mostMutual"][0]["count"], 2);
         let _ = std::fs::remove_file(path);

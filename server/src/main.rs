@@ -153,6 +153,12 @@ fn api(state: &State, method: &Method, path: &str, params: &HashMap<String, Stri
                     None => Reply::error(404, "No such person."),
                 };
             }
+            if let Some(rest) = path.strip_prefix("/api/reach/") {
+                return match person(rest) {
+                    Some(i) => Reply { status: 200, kind: "application/octet-stream", body: net.reach(i), cache: false },
+                    None => Reply::error(404, "No such person."),
+                };
+            }
             if let Some(rest) = path.strip_prefix("/api/brief/") {
                 return match person(rest) {
                     Some(i) => Reply::json(net.brief(i)),

@@ -37,7 +37,20 @@ export type Meta = {
 };
 export type Counted = Brief & { count: number };
 export type GroupSummary = { c: number; size: number; read: number; inside: number; people: Brief[] };
+export type Bar = { label: string; count: number };
+export type Overview = {
+  linkedPeople: number;
+  averageLinks: number;
+  degrees: Bar[];
+  steps: Bar[];
+  averageSteps: number;
+  stepSamples: number;
+  clustering: number;
+  clusteringSamples: number;
+};
 export type Insights = {
+  overview: Overview;
+  groupSizes: Bar[];
   groups: GroupSummary[];
   groupCount: number;
   setAside: number;
@@ -46,7 +59,8 @@ export type Insights = {
   mostMutual: Counted[];
   bridges: Counted[];
 };
-export type Group = { c: number; size: number; people: Brief[]; index: number[] };
+export type LinkedGroup = { c: number; size: number; share: number; people: Brief[] };
+export type Group = { c: number; size: number; people: Brief[]; index: number[]; linked: LinkedGroup[] };
 export type View = { people: { i: number; name: string; avatar: string | null }[]; edges: number[]; count: number | null };
 
 export class Stale extends Error {}
@@ -84,6 +98,12 @@ export const api = {
   route: (a: number, b: number, extra: number) => get<Routes>(`/api/route?${q({ a, b, extra })}`),
   view: (x0: number, y0: number, x1: number, y1: number, signal?: AbortSignal) =>
     get<View>(`/api/view?${q({ x0, y0, x1, y1 })}`, signal),
+  reach: async (i: number) => {
+    const response = await fetch(`/api/reach/${i}?${q({})}`);
+    if (response.status === 409) throw new Stale();
+    if (!response.ok) throw new Error(String(response.status));
+    return new Uint8Array(await response.arrayBuffer());
+  },
   insights: () => get<Insights>(`/api/insights?${q({})}`),
   group: (c: number) => get<Group>(`/api/group?${q({ c })}`),
   reload: () => fetch("/api/reload", { method: "POST" }),

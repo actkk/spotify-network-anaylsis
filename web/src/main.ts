@@ -4,6 +4,7 @@ import { avatar, h, replace } from "./dom";
 import { Mark, Overlay } from "./overlay";
 import { groupPanel, personPanel, personRow, routePanel } from "./panel";
 import { Renderer } from "./renderer";
+import { ringLayout, Rings } from "./rings";
 import { searchBox } from "./search";
 import "./styles.css";
 
@@ -69,6 +70,48 @@ let insights: Insights | null = null;
 let insightsOpen = false;
 let insightsTab = 0;
 const grouping = () => meta?.groupings.find((g) => g.key === groupKey) ?? null;
+const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const TRAVEL = calm ? 0 : 1500;
+let mapXY: Float32Array = new Float32Array(0);
+let radii: Float32Array = new Float32Array(0);
+let colours: Uint8Array = new Uint8Array(0);
+let rings: (Rings & { from: Brief }) | null = null;
+const reachCard = h("div", { class: "reach", hidden: true });
+
+/** Numbers that count up to their value the first time, and whenever they change. */
+const shownNumbers = new Map<string, number>();
+function counting(key: string, to: number, format: (n: number) => string = (n) => Math.round(n).toLocaleString()): HTMLElement {
+  const el = h("b", null, format(to));
+  const from = shownNumbers.get(key) ?? 0;
+  shownNumbers.set(key, to);
+  if (calm || from === to) return el;
+  const start = performance.now();
+  const step = (now: number) => {
+    const t = Math.min(1, (now - start) / 900);
+    el.textContent = format(from + (to - from) * (1 - Math.pow(1 - t, 3)));
+    if (t < 1 && el.isConnected) requestAnimationFrame(step);
+    else el.textContent = format(to);
+  };
+  requestAnimationFrame(() => requestAnimationFrame(step));
+  return el;
+}
+function bars(items: { label: string; count: number }[], unit: string): HTMLElement {
+  const most = Math.max(1, ...items.map((b) => b.count));
+  const total = Math.max(1, items.reduce((sum, b) => sum + b.count, 0));
+  return h(
+    "div",
+    { class: "bars" },
+    items.map((b, index) =>
+      h(
+        "div",
+        { class: "bar", title: `${b.count.toLocaleString()} ${unit} (${((b.count / total) * 100).toFixed(1)}%)` },
+        h("span", { class: "bar-label" }, b.label),
+        h("span", { class: "bar-track" }, h("i", { style: { width: `${Math.max(0.6, (b.count / most) * 100)}%`, animationDelay: `${index * 45}ms` } })),
+        h("span", { class: "bar-count" }, b.count.toLocaleString()),
+      ),
+    ),
+  );
+}
 
 const overlay = new Overlay(overlayRoot, renderer, (i) => choose(i, false));
 const hidden = (i: number) => !showBots && isBot(flags, i);
@@ -90,7 +133,11 @@ async function load(first: boolean, fit = first): Promise<void> {
     const n = info.people;
     community = new Uint16Array(buffer.slice(n * 12, n * 14));
     flags = new Uint8Array(buffer, n * 14, n);
-    renderer.setNodes(new Float32Array(buffer, 0, n * 2), new Float32Array(buffer, n * 8, n), buildColors(community, flags, showBots, lump));
+    mapXY = new Float32Array(buffer, 0, n * 2);
+    radii = new Float32Array(buffer, n * 8, n);
+    colours = buildColors(community, flags, showBots, lump);
+    rings = null;
+    travel(mapXY);
     meta = latest = info;
     group = null;
     insights = null;
@@ -120,6 +167,65 @@ async function load(first: boolean, fit = first): Promise<void> {
 
 const stale = () => void load(false);
 
+/** Move every dot to a new place; names and pictures wait until the dots have arrived. */
+function travel(xy: Float32Array) {
+  overlayRoot.classList.add("travelling");
+  renderer.setNodes(xy, radii, colours, TRAVEL);
+  if (!TRAVEL) overlayRoot.classList.remove("travelling");
+}
+renderer.onArrive.push(() => {
+  overlayRoot.classList.remove("travelling");
+  emphasise(false);
+  refreshView();
+});
+
+// ---- the other shape: rings of steps around one person ------------------------------------
+async function showRings(from: Brief) {
+  try {
+    const reach = await api.reach(from.i);
+    rings = { ...ringLayout(reach, community, from.i), from };
+    view = null;
+    renderer.setLines("view", null);
+    travel(rings.xy);
+    renderer.fitAll(true);
+    drawReach();
+    drawSide();
+    emphasise(false);
+  } catch (e) {
+    if (e instanceof Stale) stale();
+    else console.error(e);
+  }
+}
+function leaveRings() {
+  if (!rings) return;
+  rings = null;
+  travel(mapXY);
+  renderer.fitAll(true);
+  drawReach();
+  drawSide();
+  emphasise(false);
+}
+function drawReach() {
+  reachCard.hidden = !rings;
+  if (!rings || !meta) return replace(reachCard);
+  const reachable = rings.counts.reduce((sum, c) => sum + c, 0);
+  let running = 0;
+  let half = 0;
+  rings.counts.forEach((c, index) => {
+    running += c;
+    if (!half && running >= reachable / 2) half = index + 1;
+  });
+  const items = rings.counts.map((count, index) => ({ label: index + 1 === 9 && rings!.counts.length === 9 ? "9+ steps" : index === 0 ? "1 step" : `${index + 1} steps`, count }));
+  replace(
+    reachCard,
+    h("button", { class: "close", "aria-label": "Back to the map", onClick: leaveRings }, "×"),
+    h("h3", null, "Steps from ", h("b", null, rings.from.name)),
+    h("p", { class: "hint" }, `Each ring is one step further away, going by follows in either direction and never through bots. ${reachable.toLocaleString()} people can be reached; half of them within ${half} ${half === 1 ? "step" : "steps"}.${rings.unreachable ? ` The outermost ring holds ${rings.unreachable.toLocaleString()} people with no way to them.` : ""}`),
+    bars(items, "people"),
+    h("button", { class: "ghost wide", onClick: leaveRings }, "Back to the map"),
+  );
+}
+
 function resetSelection() {
   circle = null;
   routing = false;
@@ -142,6 +248,7 @@ async function choose(index: number, move = true) {
     if (move) renderer.fitPeople([chosen.i, ...chosen.neighbours.slice(0, 4000)], 130, PANEL);
   } catch (e) {
     if (e instanceof Stale) stale();
+    else console.error(e);
   }
 }
 
@@ -156,6 +263,7 @@ async function chooseGroup(c: number) {
     emphasise(true);
   } catch (e) {
     if (e instanceof Stale) stale();
+    else console.error(e);
   }
 }
 
@@ -188,10 +296,17 @@ async function findRoutes() {
 }
 
 // ---- the side panel ---------------------------------------------------------------
+let sideKey = "";
 function drawSide() {
-  legend.hidden = !!person || !!group || !meta || insightsOpen;
+  drawSidePanel();
+  const key = person ? `p${person.i}${routing ? "r" : ""}` : group ? `g${group.c}` : "";
+  if (key !== sideKey) side.firstElementChild?.classList.add("enter");
+  sideKey = key;
+}
+function drawSidePanel() {
+  legend.hidden = !!person || !!group || !meta || insightsOpen || !!rings;
   if (!person && group) {
-    return replace(side, groupPanel(group, grouping()?.basis ?? "", { onPick: (p) => void choose(p.i), onClose: clear }));
+    return replace(side, groupPanel(group, grouping()?.basis ?? "", { onPick: (p) => void choose(p.i), onGroup: (c) => void chooseGroup(c), onClose: clear }));
   }
   if (!person) return replace(side);
   if (!routing) {
@@ -211,6 +326,7 @@ function drawSide() {
           circle = c;
           emphasise(true);
         },
+        onRings: () => void showRings(person!),
       }),
     );
   }
@@ -250,6 +366,7 @@ function drawRoute() {
 
 // ---- what the picture emphasises ----------------------------------------------------
 function emphasise(move: boolean) {
+  renderer.dimTo = rings ? 0.8 : 0.16;
   const route = routing && routes ? routes.routes[activeRoute] ?? null : null;
   const marks: Mark[] = [];
   const seen = new Set<number>();
@@ -265,7 +382,7 @@ function emphasise(move: boolean) {
     for (let s = 0; s + 1 < people.length; s++) pairs.push(people[s], people[s + 1]);
     renderer.setHighlight(people);
     renderer.setLines("focus", null);
-    renderer.setLines("route", pairs, [0.36, 0.93, 0.6, 0.95], 3);
+    renderer.setLines("route", pairs, [0.36, 0.93, 0.6, 0.95], 3, !calm);
     if (move) renderer.fitPeople(people, 170, PANEL);
     route.people.forEach((p) => add(p, 2));
   } else if (routing && person) {
@@ -305,6 +422,7 @@ function emphasise(move: boolean) {
     renderer.setLines("route", null);
     view?.people.forEach((p) => add(p, 0));
   }
+  renderer.setPulse(calm ? null : route ? [route.people[0].i, route.people[route.people.length - 1].i] : person ? (routing && target ? [person.i, target.i] : [person.i]) : null);
   overlay.set(marks);
   drawViewLinks();
 }
@@ -312,6 +430,7 @@ function emphasise(move: boolean) {
 // ---- links and names for whatever is on screen ------------------------------------------
 let viewAbort = new AbortController();
 function refreshView() {
+  if (rings || renderer.moving) return;
   if (!meta || loading) return;
   viewAbort.abort();
   viewAbort = new AbortController();
@@ -341,7 +460,7 @@ function drawBottom() {
   if (!meta) return;
   const waiting = latest ? latest.inDatabase.people - meta.people : 0;
   const time = new Date(meta.loadedAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const figure = (n: number, label: string) => h("span", null, h("b", null, n.toLocaleString()), ` ${label}`);
+  const figure = (n: number, label: string) => h("span", null, counting(label, n), ` ${label}`);
   replace(
     stats,
     figure(meta.people, "people"),
@@ -369,7 +488,8 @@ function drawBottom() {
 
 botsBox.addEventListener("change", () => {
   showBots = botsBox.checked;
-  renderer.setColors(buildColors(community, flags, showBots, grouping()?.lump ?? null));
+  colours = buildColors(community, flags, showBots, grouping()?.lump ?? null);
+  renderer.setColors(colours);
   emphasise(false);
 });
 
@@ -393,6 +513,7 @@ async function openInsights() {
     drawInsights();
   } catch (e) {
     if (e instanceof Stale) stale();
+    else console.error(e);
   }
 }
 
@@ -407,7 +528,33 @@ function drawInsights() {
   ];
   if (!insights || !current) return replace(insightsRoot, h("aside", { class: "panel left" }, head, h("div", { class: "more" }, "Working it out…")));
   const data = insights;
+  const o = data.overview;
+  const tile = (key: string, value: number, label: string, note: string, format?: (n: number) => string) =>
+    h("div", { class: "tile", title: note }, counting(`tile-${key}`, value, format), h("span", null, label));
+  const one = (n: number) => n.toFixed(1);
   const tabs = [
+    {
+      label: "Overview",
+      note: "The network in numbers. Hover a figure for what it means.",
+      body: () => [
+        h(
+          "div",
+          { class: "tiles" },
+          tile("people", meta!.people, "people", "Everybody found so far, bots included"),
+          tile("pairs", meta!.pairs, "linked pairs", "Pairs of people where at least one follows the other, bots left out"),
+          tile("mutual", (meta!.mutualPairs / Math.max(meta!.pairs, 1)) * 100, "% follow each other", "Share of linked pairs where both follow the other. It can only be seen when both lists were read.", (n) => n.toFixed(1)),
+          tile("links", o.averageLinks, "links per person", "Average number of people somebody is linked to", one),
+          tile("steps", o.averageSteps, "steps apart", `Average number of steps between two people who can reach each other, measured from ${o.stepSamples} starting points`, one),
+          tile("clustering", o.clustering, "% friends of friends", `How often two connections of the same person are also linked to each other, measured on ${o.clusteringSamples.toLocaleString()} people`),
+        ),
+        h("h3", null, "How far apart people are ", h("small", null, "steps between two people")),
+        bars(o.steps, "pairs sampled"),
+        h("h3", null, "How many links people have ", h("small", null, "people by number of links")),
+        bars(o.degrees, "people"),
+        h("h3", null, "How big the groups are ", h("small", null, "groups by number of people")),
+        bars(data.groupSizes, "groups"),
+      ],
+    },
     {
       label: "Groups",
       note: `${current.basis} ${data.groupCount.toLocaleString()} groups were found${data.setAside ? `, and ${data.setAside.toLocaleString()} people were set aside` : ""}. Division quality ${data.modularity} (0 = no better than chance, 1 = perfectly separate).`,
@@ -536,6 +683,7 @@ window.addEventListener("mouseup", (e) => {
 });
 window.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || e.target instanceof HTMLInputElement) return;
+  if (rings && !person && !group) return leaveRings();
   if (routing) {
     routeTicket++;
     resetSelection();
@@ -555,6 +703,7 @@ app.append(
   ),
   insightsRoot,
   side,
+  reachCard,
   h(
     "div",
     { class: "bottom" },
