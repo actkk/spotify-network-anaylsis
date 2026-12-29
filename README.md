@@ -73,6 +73,7 @@ A small server on your own computer reads the database and the browser asks it o
 - **Routes** between two people: the shortest ones, optionally one step longer, and the ways round a direct link. Routes never pass through bots.
 - **Analyses** of the whole network: an overview in numbers and charts (how far apart people are, how many links they have, how big the groups are), the groups and which other groups each is most tied to, the most followed people, the people with the most two-way follows, and the bridges between groups.
 - **Steps from a person.** One click rearranges everybody into rings around a person, one ring for each step away, with the groups as coloured wedges and a count for every ring.
+- **Compare the ways of grouping.** One panel puts the five groupings side by side: what each is good for, how many groups it finds, how big the largest is, and where the chosen person lands in each.
 - **Two looks.** *Universe* draws every group as a spiral galaxy with its best connected people in the bright middle, glowing over a field of stars. *Bubbles* packs the groups as tidy discs. Switch at the bottom of the app.
 - **Movement.** The dots fly from one arrangement to the next, the chosen person pulses and routes flow in their direction. All of it is switched off when your system asks for reduced motion.
 - **Live while crawling.** The app re-reads the database every 10 minutes when it has grown (`--refresh-minutes`), or when you press "update now".

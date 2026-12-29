@@ -18,10 +18,11 @@ export type Person = Brief & {
   circles: Circle[];
   closest: (Brief & { shared: number })[];
   setAside: boolean;
+  inGroupings: { key: string; c: number; label: string | null; size: number; setAside: boolean }[];
 };
 export type Route = { people: Brief[]; kinds: ("mutual" | "follows" | "followed")[] };
 export type Routes = { steps: number | null; direct: boolean; routes: Route[] };
-export type GroupingInfo = { key: string; title: string; basis: string; communities: number; lump: number | null };
+export type GroupingInfo = { key: string; title: string; basis: string; communities: number; lump: number | null; groups: number; largest: number; placed: number; half: number; setAside: number; quality: number };
 export type Meta = {
   version: number;
   people: number;

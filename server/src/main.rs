@@ -89,8 +89,20 @@ fn api(state: &State, method: &Method, path: &str, params: &HashMap<String, Stri
             .groupings
             .iter()
             .map(|g| {
+                // Sizes are sorted biggest first, with the set-aside community last.
+                let placed: Vec<u32> = g.sizes.iter().enumerate().filter(|(c, &s)| Some(*c as u32) != g.lump && s >= 3).map(|(_, &s)| s).collect();
+                let total: u64 = placed.iter().map(|&s| s as u64).sum();
+                let (mut running, mut half) = (0u64, 0usize);
+                for &s in &placed {
+                    if running * 2 >= total {
+                        break;
+                    }
+                    running += s as u64;
+                    half += 1;
+                }
                 json!({"key": g.key, "title": g.title, "basis": g.basis, "communities": g.sizes.len() - g.lump.map_or(0, |_| 1),
-                       "lump": g.lump})
+                       "lump": g.lump, "groups": placed.len(), "largest": placed.first().copied().unwrap_or(0), "placed": total,
+                       "half": half, "setAside": g.lump.map_or(0, |l| g.sizes[l as usize]), "quality": (g.modularity * 100.0).round() / 100.0})
             })
             .collect();
         return Reply::json(json!({

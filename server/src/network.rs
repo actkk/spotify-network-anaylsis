@@ -685,6 +685,10 @@ impl Network {
             "followers": self.followers[k], "following": self.following[k], "private": self.private[k],
             "botReason": self.bot_reason.get(&i).cloned().unwrap_or_default(),
             "community": c, "communitySize": g.sizes[c as usize], "setAside": Some(c) == g.lump,
+            "inGroupings": self.groupings.iter().map(|other| {
+                let oc = other.community[k];
+                json!({"key": other.key, "c": oc, "label": other.labels[oc as usize], "size": other.sizes[oc as usize], "setAside": Some(oc) == other.lump})
+            }).collect::<Vec<_>>(),
             "mutual": listing(&mutual), "followersOnly": listing(&only_in), "followingOnly": listing(&only_out),
             "gaps": gaps,
             "neighbours": neighbours.iter().take(20000).collect::<Vec<_>>(),

@@ -80,6 +80,15 @@ let mapXY: Float32Array = new Float32Array(0);
 let radii: Float32Array = new Float32Array(0);
 let colours: Uint8Array = new Uint8Array(0);
 let rings: (Rings & { from: Brief }) | null = null;
+const guideRoot = h("div", { class: "insights-root" });
+let guideOpen = false;
+const GOOD_FOR: Record<string, string> = {
+  links: "Start here. The broad map: whose audience people sit in, whether or not they know each other.",
+  weighted: "Communities held together by closeness. A popular account pulls less, shared friends pull more.",
+  friends: "Real friend groups. Strict: only people who follow each other count, everybody else is left out.",
+  labels: "Finding small tight circles. Expect one huge mass and thousands of little groups around it.",
+  cores: "Not who you know but how deep you sit: the dense heart of the network against its fringe.",
+};
 const reachCard = h("div", { class: "reach", hidden: true });
 
 /** Numbers that count up to their value the first time, and whenever they change. */
@@ -161,6 +170,7 @@ async function load(first: boolean, fit = first): Promise<void> {
     emphasise(false);
     refreshView();
     if (insightsOpen) void openInsights();
+    drawGuide();
     if (fit && !first && person) renderer.fitPeople([person.i, ...person.neighbours.slice(0, 4000)], 130, PANEL);
   } catch (e) {
     loading = false;
@@ -310,7 +320,8 @@ function drawSide() {
   sideKey = key;
 }
 function drawSidePanel() {
-  legend.hidden = !!person || !!group || !meta || insightsOpen || !!rings;
+  legend.hidden = !!person || !!group || !meta || insightsOpen || guideOpen || !!rings;
+  if (guideOpen) drawGuide();
   if (!person && group) {
     return replace(side, groupPanel(group, grouping()?.basis ?? "", { onPick: (p) => void choose(p.i), onGroup: (c) => void chooseGroup(c), onClose: clear }));
   }
@@ -500,6 +511,57 @@ botsBox.addEventListener("change", () => {
 });
 
 // ---- ways of grouping, and analyses of the whole network ----------------------------------
+function drawGuide() {
+  if (!guideOpen || !meta) return replace(guideRoot);
+  const close = () => {
+    guideOpen = false;
+    drawGuide();
+    drawSide();
+  };
+  const most = Math.max(1, ...meta.groupings.map((g) => g.largest));
+  replace(
+    guideRoot,
+    h(
+      "aside",
+      { class: "panel left" },
+      h("button", { class: "close", "aria-label": "Close", onClick: close }, "×"),
+      h("h2", null, "Ways of grouping"),
+      h("p", { class: "hint" }, "The same people, sorted five different ways. None is the right one: each answers a different question. Pick one and the picture rearranges itself.", person ? ` The green line shows where ${person.name} lands in each.` : " Choose a person to see where they land in each."),
+      h(
+        "div",
+        { class: "list" },
+        meta.groupings.map((g) => {
+          const on = g.key === groupKey;
+          const mine = person?.inGroupings.find((x) => x.key === g.key);
+          return h(
+            "div",
+            { class: `way${on ? " on" : ""}` },
+            h("div", { class: "way-head" }, h("b", null, g.title), on ? h("span", { class: "tag" }, "showing") : h("button", { class: "ghost", onClick: () => pickGrouping(g.key) }, "Show")),
+            h("p", { class: "way-for" }, GOOD_FOR[g.key] ?? ""),
+            h(
+              "div",
+              { class: "way-stats" },
+              h("div", null, h("b", null, g.groups.toLocaleString()), h("span", null, "groups")),
+              h("div", null, h("b", null, g.largest.toLocaleString()), h("span", null, "in the largest")),
+              h("div", { title: "How many of the largest groups it takes to hold half of the people who were placed" }, h("b", null, g.half.toLocaleString()), h("span", null, "groups hold half")),
+              h("div", { title: "Share of ties inside groups beyond what chance would give: 0 = no better than chance, 1 = perfectly separate" }, h("b", null, g.quality.toFixed(2)), h("span", null, "separation")),
+            ),
+            h("span", { class: "bar-track", title: "Size of the largest group, compared across the five" }, h("i", { style: { width: `${Math.max(1, (g.largest / most) * 100)}%` } })),
+            g.setAside > 0 && h("p", { class: "way-note" }, `${g.setAside.toLocaleString()} people are not placed in any group.`),
+            mine && h("p", { class: "way-mine" }, mine.setAside ? `${person!.name} is not placed in a group here.` : `${person!.name}: ${mine.label ? `${mine.label}, ` : ""}with ${(mine.size - 1).toLocaleString()} others`),
+            h("details", null, h("summary", null, "How it works"), h("p", { class: "hint" }, g.basis)),
+          );
+        }),
+      ),
+    ),
+  );
+}
+function pickGrouping(key: string) {
+  groupKey = key;
+  groupSelect.value = key;
+  void load(false, true);
+}
+
 function drawGroupings() {
   if (!meta) return;
   replace(groupSelect, meta.groupings.map((g) => h("option", { value: g.key, selected: g.key === groupKey }, `Group by: ${g.title.toLowerCase()}`)));
@@ -516,6 +578,8 @@ groupSelect.addEventListener("change", () => {
 
 async function openInsights() {
   insightsOpen = true;
+  guideOpen = false;
+  drawGuide();
   drawInsights();
   drawSide();
   if (insights) return;
@@ -713,6 +777,7 @@ app.append(
     h("button", { class: "brand button-like", onClick: () => (insightsOpen ? ((insightsOpen = false), drawInsights(), drawSide()) : void openInsights()) }, "Analyses"),
   ),
   insightsRoot,
+  guideRoot,
   side,
   reachCard,
   h(
@@ -722,6 +787,7 @@ app.append(
     h("span", { class: "spacer" }),
     shapeSelect,
     groupSelect,
+    h("button", { class: "ghost", title: "Compare the ways of grouping", onClick: () => { guideOpen = !guideOpen; if (guideOpen) insightsOpen = false; drawInsights(); drawGuide(); drawSide(); } }, "Compare"),
     h("label", { class: "check" }, botsBox, botsLabel),
     h("button", { class: "ghost", onClick: () => renderer.fitAll(true) }, "Show everything"),
   ),
