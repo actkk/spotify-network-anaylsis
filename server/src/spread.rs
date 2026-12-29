@@ -127,10 +127,12 @@ pub fn spread_in_rounds(n: usize, edges: &[(u32, u32, f32)], balance: f64, round
         count = fewer;
         tried.push((quality(edges, &top, count), top.clone()));
     }
-    // Keep the round with the fewest groups among those that leave nearly as many ties inside
+    // Rounds near the best differ little in quality but a lot in how many groups they give,
+    // and which is narrowly best changes with every new batch of data. So:
+    // keep the round with the fewest groups among those that leave nearly as many ties inside
     // groups (beyond what chance would give) as the best round does.
     let best = tried.iter().map(|t| t.0).fold(f64::MIN, f64::max);
-    let top = tried.into_iter().rev().find(|t| t.0 >= best - 0.005).map(|t| t.1).unwrap_or(top);
+    let top = tried.into_iter().rev().find(|t| t.0 >= best - 0.02).map(|t| t.1).unwrap_or(top);
     (fine, top)
 }
 

@@ -221,9 +221,135 @@ impl Dice {
     }
 }
 
+/// The shapes the picture can take. The first is the packed map made by `compute`.
+pub const SHAPES: [&str; 5] = ["bubbles", "blocks", "wheel", "clouds", "galaxy"];
+
+pub fn shape(kind: &str, community: &[u32], sizes: &[u32], lump: Option<u32>, map: &[f32], by_degree: &[u32]) -> Vec<f32> {
+    match kind {
+        "blocks" => blocks(community, sizes, by_degree),
+        "wheel" => wheel(community, sizes, by_degree),
+        "clouds" => clouds(community, sizes, lump, map, by_degree),
+        _ => galaxy(community, sizes, lump, map, by_degree),
+    }
+}
+
+/// Every group a square block of dots, the blocks laid out in rows from the biggest down:
+/// the easiest shape for comparing sizes. Inside a block the best connected come first.
+fn blocks(community: &[u32], sizes: &[u32], by_degree: &[u32]) -> Vec<f32> {
+    let step = 2.3;
+    let side: Vec<f64> = sizes.iter().map(|&m| (m as f64).sqrt().ceil().max(1.0)).collect();
+    let gap = |c: usize| 5.0 + side[c] * step * 0.07;
+    let area: f64 = (0..sizes.len()).map(|c| (side[c] * step + gap(c)).powi(2)).sum();
+    let width = area.sqrt() * 1.9;
+    let mut corner = vec![[0f64; 2]; sizes.len()];
+    let (mut x, mut y, mut tallest) = (0f64, 0f64, 0f64);
+    for c in 0..sizes.len() {
+        let size = side[c] * step;
+        if x > 0.0 && x + size > width {
+            x = 0.0;
+            y += tallest;
+            tallest = 0.0;
+        }
+        corner[c] = [x, y];
+        x += size + gap(c);
+        tallest = tallest.max(size + gap(c));
+    }
+    let (mid_x, mid_y) = (width / 2.0, (y + tallest) / 2.0);
+    let mut rank = vec![0u32; sizes.len()];
+    let mut xy = vec![0f32; community.len() * 2];
+    for &person in by_degree {
+        let i = person as usize;
+        let c = community[i] as usize;
+        let k = rank[c] as f64;
+        rank[c] += 1;
+        // A little unevenness, or the perfect grid shimmers when seen from far away.
+        let mut dice = Dice((c as u64) << 32 | k as u64);
+        let (jx, jy) = ((dice.next() - 0.5) * step * 0.7, (dice.next() - 0.5) * step * 0.7);
+        xy[2 * i] = (corner[c][0] + (k % side[c]) * step - mid_x + jx) as f32;
+        // The biggest block goes at the top (the picture's y axis points up).
+        xy[2 * i + 1] = (mid_y - corner[c][1] - (k / side[c]).floor() * step + jy) as f32;
+    }
+    xy
+}
+
+/// One big wheel: every group a slice as wide as its share of the people,
+/// with the best connected at the hub and the rest out towards the rim.
+fn wheel(community: &[u32], sizes: &[u32], by_degree: &[u32]) -> Vec<f32> {
+    let n = community.len();
+    let total: f64 = sizes.iter().map(|&m| m as f64).sum::<f64>().max(1.0);
+    let radius = 1.55 * (n as f64).sqrt() + 10.0;
+    let hole = radius * 0.06;
+    let mut from = vec![0f64; sizes.len()];
+    let mut span = vec![0f64; sizes.len()];
+    let mut angle = -PI / 2.0;
+    for c in 0..sizes.len() {
+        from[c] = angle;
+        span[c] = 2.0 * PI * sizes[c] as f64 / total;
+        angle += span[c];
+    }
+    let mut rank = vec![0u32; sizes.len()];
+    let mut xy = vec![0f32; n * 2];
+    for &person in by_degree {
+        let i = person as usize;
+        let c = community[i] as usize;
+        let k = rank[c] as f64;
+        rank[c] += 1;
+        let m = sizes[c].max(1) as f64;
+        // Equal room for everybody: the radius grows with the square root of the rank.
+        let mut dice = Dice((c as u64) << 32 | rank[c] as u64);
+        let r = (hole * hole + ((k + dice.next()) / m).min(1.0) * (radius * radius - hole * hole)).sqrt();
+        // Leave a sliver between slices, as wide as a couple of dots at this radius.
+        let margin = (4.0 / r).min(span[c] * 0.25);
+        let a = from[c] + margin + (span[c] - 2.0 * margin) * dice.next();
+        xy[2 * i] = (r * a.cos()) as f32;
+        xy[2 * i + 1] = (r * a.sin()) as f32;
+    }
+    xy
+}
+
+/// Groups as soft clouds with no edge, sitting where the map puts them: dense
+/// in the middle around the best connected, thinning out and mixing where groups meet.
+fn clouds(community: &[u32], sizes: &[u32], lump: Option<u32>, map: &[f32], by_degree: &[u32]) -> Vec<f32> {
+    let n = community.len();
+    let tops = sizes.len();
+    let mut centre = vec![[0f64; 2]; tops];
+    for i in 0..n {
+        let c = community[i] as usize;
+        centre[c][0] += map[2 * i] as f64;
+        centre[c][1] += map[2 * i + 1] as f64;
+    }
+    let mut extent = 1f64;
+    for c in 0..tops {
+        let m = sizes[c].max(1) as f64;
+        centre[c] = [centre[c][0] / m * 1.45, centre[c][1] / m * 1.45];
+        if Some(c as u32) != lump {
+            extent = extent.max((centre[c][0].powi(2) + centre[c][1].powi(2)).sqrt());
+        }
+    }
+    let mut rank = vec![0u32; tops];
+    let mut xy = vec![0f32; n * 2];
+    for &person in by_degree {
+        let i = person as usize;
+        let c = community[i] as usize;
+        let k = rank[c];
+        rank[c] += 1;
+        let mut dice = Dice((c as u64) << 32 | k as u64);
+        let (x, y) = if Some(c as u32) == lump {
+            (dice.bell() * extent * 0.6, dice.bell() * extent * 0.6)
+        } else {
+            let m = sizes[c] as f64;
+            let width = (0.8 * m.sqrt() + 1.5) * (0.3 + 0.9 * (k as f64 / m).sqrt());
+            (centre[c][0] + dice.bell() * width, centre[c][1] + dice.bell() * width)
+        };
+        xy[2 * i] = x as f32;
+        xy[2 * i + 1] = y as f32;
+    }
+    xy
+}
+
 /// The same communities drawn as a sky: each one a spiral galaxy with its best
 /// connected people in the bright middle, and the people set aside as scattered stars.
-pub fn galaxy(community: &[u32], sizes: &[u32], lump: Option<u32>, map: &[f32], by_degree: &[u32]) -> Vec<f32> {
+fn galaxy(community: &[u32], sizes: &[u32], lump: Option<u32>, map: &[f32], by_degree: &[u32]) -> Vec<f32> {
     let n = community.len();
     let tops = sizes.len();
     let mut centre = vec![[0f64; 2]; tops];

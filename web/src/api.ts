@@ -68,7 +68,7 @@ export class Stale extends Error {}
 
 let version = 0;
 let grouping = "links";
-let shape = "galaxy";
+let shape = "bubbles";
 export const setShape = (key: string) => {
   shape = key;
 };

@@ -95,8 +95,8 @@ pub struct Grouping {
     pub lump: Option<u32>,
     pub modularity: f64,
     /// The picture as packed bubbles, and as a sky of spiral galaxies.
-    pub map: Picture,
-    pub sky: Picture,
+    /// The picture in every shape on offer, in the order of `layout::SHAPES`.
+    pub pictures: Vec<Picture>,
     pub groups: Vec<Value>,
     pub bridges: Vec<(u32, u32)>,
     /// Best-connected members of the larger communities, for showing faces.
@@ -107,8 +107,9 @@ pub struct Grouping {
 }
 
 impl Grouping {
-    pub fn picture(&self, sky: bool) -> &Picture {
-        if sky { &self.sky } else { &self.map }
+    /// The picture in the shape asked for, or as bubbles when there is no such shape.
+    pub fn picture(&self, shape: &str) -> &Picture {
+        &self.pictures[layout::SHAPES.iter().position(|s| *s == shape).unwrap_or(0)]
     }
 }
 
@@ -514,8 +515,8 @@ impl Network {
         let room: Vec<f32> = (0..n).map(|i| if touched[i] { self.radius[i] } else { self.radius[i] * 0.3 }).collect();
         let xy = layout::compute(&self.degree, &room, &fine, &top_of_fine, tops, &top_links);
 
-        let sky = layout::galaxy(&community, &sizes, lump, &xy, &self.by_degree);
-        let (map, sky) = (self.picture(xy), self.picture(sky));
+        let mut pictures: Vec<Picture> = layout::SHAPES[1..].iter().map(|kind| self.picture(layout::shape(kind, &community, &sizes, lump, &xy, &self.by_degree))).collect();
+        pictures.insert(0, self.picture(xy));
         // Layers are named by their number: the higher, the more tightly knit.
         let mut labels: Vec<Option<String>> = vec![None; tops];
         if layers {
@@ -576,7 +577,7 @@ impl Network {
         bridges.sort_by(|a, b| b.1.cmp(&a.1).then(self.degree[b.0 as usize].cmp(&self.degree[a.0 as usize])).then(a.0.cmp(&b.0)));
         bridges.truncate(30);
 
-        Grouping { key, title, basis, community, sizes, lump, modularity, map, sky, groups, bridges, faces: members, ties: top_links, labels }
+        Grouping { key, title, basis, community, sizes, lump, modularity, pictures, groups, bridges, faces: members, ties: top_links, labels }
     }
 
     // ---- small pieces ------------------------------------------------------------
@@ -596,10 +597,10 @@ impl Network {
     }
 
     /// Positions, dot sizes, community and flags for everybody, as raw little-endian arrays.
-    pub fn binary(&self, g: &Grouping, sky: bool) -> Vec<u8> {
+    pub fn binary(&self, g: &Grouping, shape: &str) -> Vec<u8> {
         let n = self.ids.len();
         let mut out = Vec::with_capacity(n * 15);
-        for v in &g.picture(sky).xy {
+        for v in &g.picture(shape).xy {
             out.extend_from_slice(&v.to_le_bytes());
         }
         for v in &self.radius {
@@ -890,8 +891,8 @@ impl Network {
     }
 
     // ---- what is on screen -----------------------------------------------------------------
-    pub fn view(&self, g: &Grouping, sky: bool, x0: f32, y0: f32, x1: f32, y1: f32) -> Value {
-        let g = g.picture(sky);
+    pub fn view(&self, g: &Grouping, shape: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> Value {
+        let g = g.picture(shape);
         let label = |i: u32| json!({"i": i, "name": self.names[i as usize], "avatar": self.avatars[i as usize]});
         let inside = |i: u32| {
             let (x, y) = (g.xy[2 * i as usize], g.xy[2 * i as usize + 1]);
@@ -1118,8 +1119,10 @@ mod tests {
         assert!(net.bot[at("spam") as usize] && net.degree[at("spam") as usize] == 0);
         assert_eq!(net.groupings.len(), 5);
         for g in &net.groupings {
-            assert!(g.map.xy.iter().chain(g.sky.xy.iter()).all(|v| v.is_finite()));
-            assert_eq!((net.binary(g, false).len(), net.binary(g, true).len()), (8 * 15, 8 * 15));
+            for shape in layout::SHAPES {
+                assert!(g.picture(shape).xy.iter().all(|v| v.is_finite()), "{shape}");
+                assert_eq!(net.binary(g, shape).len(), 8 * 15);
+            }
             assert_eq!(g.sizes.iter().sum::<u32>(), 8);
         }
         // Only pairs who follow each other form groups in the "friends" grouping; the rest are set aside.
@@ -1150,7 +1153,7 @@ mod tests {
         let lengths: std::collections::BTreeSet<usize> = longer["routes"].as_array().unwrap().iter().map(|r| r["people"].as_array().unwrap().len() - 1).collect();
         assert_eq!(lengths.into_iter().collect::<Vec<_>>(), vec![2, 3]);
 
-        let everything = net.view(&net.groupings[0], true, -1e6, -1e6, 1e6, 1e6);
+        let everything = net.view(&net.groupings[0], "wheel", -1e6, -1e6, 1e6, 1e6);
         assert!(!everything["people"].as_array().unwrap().is_empty());
         let reach = net.reach(at("ann"));
         assert_eq!((reach[at("ann") as usize], reach[at("bob") as usize], reach[at("far") as usize], reach[at("spam") as usize]), (0, 1, 2, 255));
