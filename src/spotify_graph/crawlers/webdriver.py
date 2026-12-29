@@ -28,6 +28,9 @@ def build_chrome_driver(
     options.add_argument("--lang=en-US")  # counts are parsed from English labels
     options.add_argument("--mute-audio")
     options.add_argument("--disable-notifications")
+    # A long crawl would otherwise fill the disk with cached pages and pictures.
+    options.add_argument("--disk-cache-size=52428800")
+    options.add_argument("--media-cache-size=10485760")
     options.add_experimental_option("prefs", {"intl.accept_languages": "en-US,en"})
     if headless:
         options.add_argument("--headless=new")
