@@ -19,6 +19,30 @@ from spotify_graph.storage.run_recorder import RunRecorder
 LOGGER = get_logger(__name__)
 
 
+_DEAD_BROWSER = (
+    "invalid session id", "session deleted", "disconnected", "chrome not reachable",
+    "no such window", "target window already closed", "connection refused", "max retries exceeded",
+    "remotedisconnected", "tab crashed", "connection aborted", "protocolerror",
+)
+_NO_NETWORK = (
+    "err_internet_disconnected", "err_name_not_resolved", "err_network_changed",
+    "err_connection_reset", "err_connection_timed_out", "err_address_unreachable",
+)
+
+
+def _browser_died(exc: BaseException) -> bool:
+    """True when the browser behind a session is gone (as after the computer slept)."""
+    if _network_down(exc):
+        return False
+    text = f"{type(exc).__name__} {exc}".lower()
+    return any(mark in text for mark in _DEAD_BROWSER)
+
+
+def _network_down(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return any(mark in text for mark in _NO_NETWORK)
+
+
 @dataclass
 class FetchResult:
     profile: Profile
@@ -161,6 +185,20 @@ class ScraperPool:
     def release(self, scraper: ProfilePageScraper) -> None:
         self._idle.put(scraper)
 
+    def discard(self, scraper: ProfilePageScraper) -> None:
+        """Throw away a session whose browser has died; the next ``acquire``
+        opens a fresh one in its place."""
+        driver = getattr(scraper, "driver", None)
+        if driver is not None:
+            try:
+                driver.quit()
+            except Exception:  # noqa: BLE001
+                pass
+        with self._lock:
+            if scraper in self._all:
+                self._all.remove(scraper)
+                self._created -= 1
+
     def close(self) -> None:
         for scraper in self._all:
             driver = getattr(scraper, "driver", None)
@@ -189,6 +227,8 @@ class SpotifyGraphCrawler:
     """
 
     FOLLOWING_MODES = ("none", "root", "friends", "all")
+    RECOVERY_RETRIES = 3
+    NETWORK_WAIT_SECONDS = 20
 
     def __init__(
         self,
@@ -394,8 +434,15 @@ class SpotifyGraphCrawler:
             if hasattr(scraper, "before_load"):
                 scraper.before_load = throttle.pace
             yield scraper, throttle
+        except Exception as exc:
+            if _browser_died(exc):
+                # Never hand a dead browser to the next profile.
+                pool.discard(scraper)
+                scraper = None
+            raise
         finally:
-            pool.release(scraper)
+            if scraper is not None:
+                pool.release(scraper)
 
     def _call(self, throttle: Throttle, func: Callable, *args, **kwargs):
         """Run one page read; when Spotify says "slow down", wait and repeat
@@ -412,7 +459,28 @@ class SpotifyGraphCrawler:
             return value
         raise AssertionError("unreachable")
 
-    def fetch_profile(
+    def fetch_profile(self, profile_id: str, **kwargs) -> FetchResult:
+        """Read one person, and get over the two things that happen when the
+        computer sleeps and wakes: the browsers are gone, and for a moment
+        there is no network. Both are retried instead of losing the profile."""
+        for attempt in range(self.RECOVERY_RETRIES + 1):
+            try:
+                return self._fetch_profile(profile_id, **kwargs)
+            except (RateLimited, SessionExpired):
+                raise
+            except Exception as exc:  # noqa: BLE001
+                if attempt == self.RECOVERY_RETRIES:
+                    raise
+                if _browser_died(exc):
+                    LOGGER.warning("A browser session died; opening a new one and reading %s again", profile_id)
+                elif _network_down(exc):
+                    LOGGER.warning("No network; waiting %d s before reading %s again", self.NETWORK_WAIT_SECONDS, profile_id)
+                    time.sleep(self.NETWORK_WAIT_SECONDS)
+                else:
+                    raise
+        raise AssertionError("unreachable")
+
+    def _fetch_profile(
         self,
         profile_id: str,
         *,

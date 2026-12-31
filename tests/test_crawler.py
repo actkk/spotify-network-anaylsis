@@ -119,6 +119,44 @@ def test_pool_opens_browsers_lazily():
     assert pool.acquire() is first and len(made) == 1
 
 
+def test_dead_browser_is_replaced_and_the_profile_read_again(repo, settings):
+    """After the computer sleeps the browsers are gone; nothing may be lost."""
+    class Dying(FakeScraper):
+        def fetch_connections(self, profile_id, relation="followers", *, expected_count=None):
+            if self.dead:
+                raise RuntimeError("Message: invalid session id")
+            return super().fetch_connections(profile_id, relation, expected_count=expected_count)
+
+    made = []
+
+    def factory():
+        scraper = Dying(TRIANGLE)
+        scraper.dead = not made  # only the first browser is dead
+        made.append(scraper)
+        return scraper
+
+    crawler = SpotifyGraphCrawler(ScraperPool(factory, 1), repository=repo, settings=settings)
+    stats = crawler.crawl("a", 1)
+    assert len(made) == 2 and stats.failed == 0
+    assert sorted(made[1].opened) == sorted(TRIANGLE)
+
+
+def test_no_network_waits_and_reads_again(repo, settings, monkeypatch):
+    class Offline(FakeScraper):
+        misses = 2
+
+        def fetch_connections(self, profile_id, relation="followers", *, expected_count=None):
+            if self.misses:
+                self.misses -= 1
+                raise RuntimeError("unknown error: net::ERR_INTERNET_DISCONNECTED")
+            return super().fetch_connections(profile_id, relation, expected_count=expected_count)
+
+    monkeypatch.setattr(SpotifyGraphCrawler, "NETWORK_WAIT_SECONDS", 0)
+    scraper = Offline(TRIANGLE)
+    stats = crawl(repo, scraper, settings)
+    assert stats.failed == 0 and scraper.misses == 0
+
+
 def test_share_link_root(repo, settings):
     scraper = FakeScraper(TRIANGLE)
     crawl(repo, scraper, settings, root="https://open.spotify.com/user/a?si=abc")

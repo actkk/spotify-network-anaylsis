@@ -15,7 +15,7 @@ This is an unofficial personal and educational project. It is not affiliated wit
 ## Features
 - **No login needed** for public profiles, so no password or session has to be stored at all.
 - **Every person stored once.** Share links, `spotify:user:` URIs and encoded links all reduce to one ID, and every follow link is kept once.
-- **Fast and resumable.** Several browser sessions crawl in parallel, known profiles are never opened again, and progress is saved as it goes. Stop with Ctrl+C and run the same command to continue.
+- **Fast and resumable.** Several browser sessions crawl in parallel, known profiles are never opened again, and progress is saved as it goes. Stop with Ctrl+C and run the same command to continue. If the computer sleeps, the crawl pauses; on waking it opens fresh browser sessions and carries on by itself.
 - **Polite.** When Spotify answers "too many requests", all sessions pause and then carry on.
 - **Interactive graph view** (`visualize`): pictures, names, search, groups, mutual follows and a detail panel per person.
 - **Analysis**: network summary and rankings (`stats`), triangles (`analyze-loops`), GraphML export for Gephi (`export-graph`).
