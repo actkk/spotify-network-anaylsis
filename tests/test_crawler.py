@@ -157,6 +157,22 @@ def test_no_network_waits_and_reads_again(repo, settings, monkeypatch):
     assert stats.failed == 0 and scraper.misses == 0
 
 
+def test_waits_when_a_new_browser_cannot_start(repo, settings, monkeypatch):
+    class NoPort(FakeScraper):
+        misses = 6  # more than the dead-browser retries: this must wait, not give up
+
+        def fetch_connections(self, profile_id, relation="followers", *, expected_count=None):
+            if self.misses:
+                self.misses -= 1
+                raise RuntimeError("Can't find free port (Unable to bind to IPv4 or IPv6)")
+            return super().fetch_connections(profile_id, relation, expected_count=expected_count)
+
+    monkeypatch.setattr(SpotifyGraphCrawler, "NETWORK_WAIT_SECONDS", 0)
+    scraper = NoPort(TRIANGLE)
+    stats = crawl(repo, scraper, settings)
+    assert stats.failed == 0 and scraper.misses == 0
+
+
 def test_share_link_root(repo, settings):
     scraper = FakeScraper(TRIANGLE)
     crawl(repo, scraper, settings, root="https://open.spotify.com/user/a?si=abc")

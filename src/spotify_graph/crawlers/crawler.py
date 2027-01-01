@@ -27,6 +27,8 @@ _DEAD_BROWSER = (
 _NO_NETWORK = (
     "err_internet_disconnected", "err_name_not_resolved", "err_network_changed",
     "err_connection_reset", "err_connection_timed_out", "err_address_unreachable",
+    # Just after waking, a new browser cannot even be started for a while.
+    "can't find free port", "unable to bind", "unable to obtain driver",
 )
 
 
@@ -229,6 +231,7 @@ class SpotifyGraphCrawler:
     FOLLOWING_MODES = ("none", "root", "friends", "all")
     RECOVERY_RETRIES = 3
     NETWORK_WAIT_SECONDS = 20
+    NETWORK_WAIT_TRIES = 180  # an hour of waiting before a profile is given up
 
     def __init__(
         self,
@@ -463,22 +466,26 @@ class SpotifyGraphCrawler:
         """Read one person, and get over the two things that happen when the
         computer sleeps and wakes: the browsers are gone, and for a moment
         there is no network. Both are retried instead of losing the profile."""
-        for attempt in range(self.RECOVERY_RETRIES + 1):
+        deaths = waits = 0
+        while True:
             try:
                 return self._fetch_profile(profile_id, **kwargs)
             except (RateLimited, SessionExpired):
                 raise
             except Exception as exc:  # noqa: BLE001
-                if attempt == self.RECOVERY_RETRIES:
-                    raise
-                if _browser_died(exc):
-                    LOGGER.warning("A browser session died; opening a new one and reading %s again", profile_id)
-                elif _network_down(exc):
-                    LOGGER.warning("No network; waiting %d s before reading %s again", self.NETWORK_WAIT_SECONDS, profile_id)
+                if _network_down(exc) and waits < self.NETWORK_WAIT_TRIES:
+                    waits += 1
+                    if waits == 1:
+                        LOGGER.warning(
+                            "No network or no browser yet; trying %s again every %d s",
+                            profile_id, self.NETWORK_WAIT_SECONDS,
+                        )
                     time.sleep(self.NETWORK_WAIT_SECONDS)
+                elif _browser_died(exc) and deaths < self.RECOVERY_RETRIES:
+                    deaths += 1
+                    LOGGER.warning("A browser session died; opening a new one and reading %s again", profile_id)
                 else:
                     raise
-        raise AssertionError("unreachable")
 
     def _fetch_profile(
         self,
